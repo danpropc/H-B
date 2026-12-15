@@ -4,7 +4,7 @@
 SKIPUNZIP=0
 
 ui_print "============================================"
-ui_print "  Hotspot Guard v1.5.0 (Thermal <38°C)      "
+ui_print "  Hotspot Guard v1.6.0 (24/7 Cool <38°C)    "
 ui_print "============================================"
 
 if [ -n "$KSU" ]; then

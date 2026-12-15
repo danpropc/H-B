@@ -25,24 +25,24 @@ Module dành cho thiết bị Android đã root bằng **KernelSU / KernelSU-Nex
    - Chuyển hướng DNS IPv4 (`NAT PREROUTING` cổng `53 -> 5354`, thiết bị VIP tự động bỏ qua), xóa rule DNAT DNS cạnh tranh của Android, xóa bảng `conntrack` DNS và **chặn rò rỉ DNS IPv6** (chỉ chặn cổng 53, vẫn giữ web IPv6 bình thường).
    - Hỗ trợ chọn nhanh DNS đầu nguồn (Cloudflare + Google, AdGuard DNS, Quad9, Google DNS) ngay trên WebUI.
 
-4. **Tối ưu Pin Cực Hạn & Khống chế nhiệt độ pin `< 38°C` (không placebo, thiết kế cho pin chai ~78% / OPPO Find X6 Pro)**:
-   - **Active Thermal Guard 3 cấp (`< 38°C`, chỉnh được 35–44°C, hysteresis 2°C)**:
-     - **Cấp 0 (Mát)**: giữ tốc độ sạc & GPU gốc bình thường.
-     - **Cấp 1 (từ `36.5°C`)**: tự hạ dòng sạc nhanh OPPO (`oplus_chg/battery/cool_down=4`), giới hạn `uclamp 50%`, cụm Big/Prime `65%`, GPU Adreno `70%`.
-     - **Cấp 2 (từ `37.7°C`)**: tạm ngắt sạc (`mmi_charging_enable=0`) để cắt ngay nguồn nhiệt lớn nhất khi vừa sạc SuperVOOC vừa phát 5G Hotspot, hạ `uclamp 38%`, Big/Prime `55%`, GPU `55%`, và tạm hạ 60Hz (tự mở sạc lại & trả 120Hz ngay khi mát về `35.8°C`).
-   - **Aggressive Doze**: vào Deep Doze sau 30 giây tắt màn hình thay vì 30–60 phút (giảm mạnh tụt pin chờ).
-   - **Giới hạn trần CPU qua `uclamp` & hạ đỉnh xung Big/Prime** (mức Cân bằng 75% hoặc Cực hạn 55% — **không khóa `chmod 444`**, không xung đột thermal gốc ColorOS).
-   - **Tắt quét nền Wi-Fi/BLE & `mobile_data_always_on=0`**, đưa app mạng xã hội nặng vào **Standby Restricted**, tùy chọn **GMS Doze**, tùy chọn **khóa 60Hz AMOLED**, và **Tiết kiệm cực hạn riêng khi đang phát Wi-Fi Hotspot**.
-   - **Theo dõi Pin sống (%, °C, mA, mV, cấp bảo vệ nhiệt)** & tùy chọn **Ngắt sạc bảo vệ pin chai** (75%–90%, hỗ trợ OPPO `oplus_chg`). Khôi phục 100% thiết lập gốc khi tắt hoặc gỡ module.
-   - **Ngủ sâu 0% CPU khi tắt Hotspot** (netlink `ip monitor` + tách phiên `setsid` ổn định + loại trừ Dual-WiFi `wlan1` ColorOS + Connbytes DPI chỉ quét 5 gói đầu).
+4. **Tối ưu Pin Cực Hạn 24/7 & Sạc Duy Trì Siêu Mát `< 38°C` (hoạt động cả khi KHÔNG phát Wi-Fi)**:
+   - **4-Stage Continuous Cool-Charge Thermal Guard (`< 38°C`, chỉnh được 35–44°C — chạm 38°C VẪN SẠC LIÊN TỤC!)**:
+     - **Cấp 0 (`<= 34.8°C`)**: Sạc bình thường; GPU 80% (chế độ Cực hạn) / 100% (Cân bằng).
+     - **Cấp 1 (`>= 35.5°C`)**: Chặn nóng sớm — giảm dòng sạc SuperVOOC (`oplus_chg cool_down=2` / `~2A`), CPU `uclamp 52%` / Big-Prime `68%`, GPU `75%`.
+     - **Cấp 2 (`>= 36.5°C`)**: Hạ nhiệt mạnh — sạc chậm mát (`cool_down=4` / `~1.2A`), CPU `uclamp 44%` / Big-Prime `58%`, GPU `60%`.
+     - **Cấp 3 (`>= 37.5°C` — Sạc duy trì siêu mát)**: Hạ dòng xuống `cool_down=6` / `~500–600mA` (`~2.5W` thay vì `60–100W`), **VẪN GIỮ SẠC CHẠY LIÊN TỤC KHÔNG CẮT SẠC**, kết hợp CPU `uclamp 34%` / Big-Prime `48%`, GPU `48%`, tạm hạ 60Hz → giữ nhiệt ổn định `36.8°C–37.8°C` trong khi pin vẫn lên %.
+     - **Cấp 4 (`>= 39.2°C` — Bảo vệ khẩn cấp)**: Chỉ tạm ngắt sạc nếu nhiệt vẫn vượt ngưỡng an toàn (chơi game nặng ngoài nắng...) và lập tức mở lại sạc duy trì Cấp 3 khi nguội về `37.8°C`.
+   - **Tiết kiệm pin cực hạn 24/7 (dù tắt Hotspot hay tắt lọc mạng)**:
+     - **App Freezer (`cached_apps_freezer=enabled`)**, **Aggressive Doze 30s**, **Ngủ siêu sâu khi tắt màn hình (`uclamp 25/20/5` + `force-idle`)**, **GPU nền 80%**, **tùy chọn Android Battery Saver 24/7**, tắt quét nền Wi-Fi/BLE & `mobile_data_always_on=0`, Standby Restricted (giữ nguyên Zalo/Messenger), GMS Doze, khóa 60Hz AMOLED, Ngắt sạc bảo vệ pin chai theo %.
+   - **0% CPU khi tắt màn hình & không sạc** (netlink `ip monitor` + 0-fork read nhiệt độ mỗi 10s khi màn hình sáng/đang sạc). Khôi phục 100% thiết lập gốc khi tắt hoặc gỡ module.
 
 5. **Giao diện WebUI 5 tab rõ ràng & Điều khiển nhanh**:
-   - **Tổng quan** (giữ đầy đủ **Chế độ cấu hình nhanh** 1 chạm), **Tốc độ**, **Chặn App** (tách riêng toàn bộ chặn/bóp TikTok, YouTube, Reels, AdBlock hosts), **Thiết bị** (**thanh trượt kéo trực tiếp tốc độ Download/Upload cho từng máy kết nối**, VIP, Chặn), và **Pin cực hạn** (kèm điều khiển **Khống chế nhiệt `< 38°C`**).
+   - **Tổng quan** (giữ đầy đủ **Chế độ cấu hình nhanh** 1 chạm), **Tốc độ**, **Chặn App** (tách riêng toàn bộ chặn/bóp TikTok, YouTube, Reels, AdBlock hosts), **Thiết bị** (**thanh trượt kéo trực tiếp tốc độ Download/Upload cho từng máy kết nối**, VIP, Chặn), và **Pin cực hạn** (kèm điều khiển **Khống chế nhiệt 24/7 `< 38°C`**).
    - Tự cập nhật trạng thái trực tiếp trên thẻ module (`module.prop`), hỗ trợ nút **Action** và lệnh `su -c hguard`.
 
 ## Cách cài đặt
 
-1. Tải tệp `dist/HotspotGuard-KSU-v1.5.0.zip` về điện thoại.
+1. Tải tệp `dist/HotspotGuard-KSU-v1.6.0.zip` (hoặc tải từ [GitHub Releases](https://github.com/danpropc/ksu-hotspot-guard/releases)) về điện thoại.
 2. Mở **KernelSU Manager** (hoặc KernelSU-Next / APatch) -> chọn tab **Modules** -> **Install** -> chọn tệp `.zip`.
 3. Khởi động lại điện thoại (**Reboot**).
 4. Mở lại **KernelSU Manager** -> **Modules** -> tìm **Hotspot Guard** -> nhấn **Open WebUI** (hoặc dùng `su -c hguard` trong Terminal).
@@ -52,4 +52,4 @@ Module dành cho thiết bị Android đã root bằng **KernelSU / KernelSU-Nex
 ```sh
 sh test.sh
 ```
-Tệp module hoàn chỉnh sẽ được tạo tại `dist/HotspotGuard-KSU-v1.5.0.zip`.
+Tệp module hoàn chỉnh sẽ được tạo tại `dist/HotspotGuard-KSU-v1.6.0.zip`.

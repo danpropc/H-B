@@ -1,6 +1,6 @@
 id=hotspot_guard
 name=Hotspot Guard
-version=v1.5.0
-versionCode=150
+version=v1.6.0
+versionCode=160
 author=HotspotGuard
-description=[READY ⏳] Giới hạn tốc độ riêng từng máy (thanh trượt trực tiếp), chặn/bóp TikTok/YouTube, AdBlock hosts và Khống chế Nhiệt Độ Pin <38°C + Tối ưu Pin Cực Hạn. Hỗ trợ KernelSU WebUI.
+description=[READY ⏳] Sạc duy trì siêu mát <38°C 24/7 (chạm 38°C vẫn sạc, kể cả không phát Wi-Fi), Tối ưu Pin Cực Hạn, giới hạn tốc độ từng máy & chặn TikTok/YouTube/AdBlock. Hỗ trợ KernelSU WebUI.

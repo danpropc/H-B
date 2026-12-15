@@ -102,11 +102,14 @@ reset_defaults() {
     BAT_APP_STANDBY_RESTRICT=1
     BAT_GMS_DOZE=1
     BAT_HOTSPOT_SAVER=1
+    BAT_ALWAYS_BATTERY_SAVER=0
+    BAT_SCREEN_OFF_SLEEP=1
     BAT_CHARGE_LIMIT_ENABLED=0
     BAT_CHARGE_LIMIT_PCT=80
     BAT_THERMAL_GUARD=1
     BAT_MAX_TEMP_C=38
     BAT_THERMAL_PAUSE_CHARGE=1
+    BAT_THERMAL_KEEP_CHARGING=1
     BAT_THERMAL_60HZ=1
 }
 
@@ -356,6 +359,10 @@ load_config() {
                 case "$val" in 1|true|yes|on) BAT_GMS_DOZE=1 ;; *) BAT_GMS_DOZE=0 ;; esac ;;
             BAT_HOTSPOT_SAVER)
                 case "$val" in 1|true|yes|on) BAT_HOTSPOT_SAVER=1 ;; *) BAT_HOTSPOT_SAVER=0 ;; esac ;;
+            BAT_ALWAYS_BATTERY_SAVER)
+                case "$val" in 1|true|yes|on) BAT_ALWAYS_BATTERY_SAVER=1 ;; *) BAT_ALWAYS_BATTERY_SAVER=0 ;; esac ;;
+            BAT_SCREEN_OFF_SLEEP)
+                case "$val" in 1|true|yes|on) BAT_SCREEN_OFF_SLEEP=1 ;; *) BAT_SCREEN_OFF_SLEEP=0 ;; esac ;;
             BAT_CHARGE_LIMIT_ENABLED)
                 case "$val" in 1|true|yes|on) BAT_CHARGE_LIMIT_ENABLED=1 ;; *) BAT_CHARGE_LIMIT_ENABLED=0 ;; esac ;;
             BAT_CHARGE_LIMIT_PCT)
@@ -372,6 +379,8 @@ load_config() {
                 ;;
             BAT_THERMAL_PAUSE_CHARGE)
                 case "$val" in 1|true|yes|on) BAT_THERMAL_PAUSE_CHARGE=1 ;; *) BAT_THERMAL_PAUSE_CHARGE=0 ;; esac ;;
+            BAT_THERMAL_KEEP_CHARGING)
+                case "$val" in 1|true|yes|on) BAT_THERMAL_KEEP_CHARGING=1 ;; *) BAT_THERMAL_KEEP_CHARGING=0 ;; esac ;;
             BAT_THERMAL_60HZ)
                 case "$val" in 1|true|yes|on) BAT_THERMAL_60HZ=1 ;; *) BAT_THERMAL_60HZ=0 ;; esac ;;
         esac
@@ -422,11 +431,14 @@ BAT_REFRESH_60HZ=$BAT_REFRESH_60HZ
 BAT_APP_STANDBY_RESTRICT=$BAT_APP_STANDBY_RESTRICT
 BAT_GMS_DOZE=$BAT_GMS_DOZE
 BAT_HOTSPOT_SAVER=$BAT_HOTSPOT_SAVER
+BAT_ALWAYS_BATTERY_SAVER=$BAT_ALWAYS_BATTERY_SAVER
+BAT_SCREEN_OFF_SLEEP=$BAT_SCREEN_OFF_SLEEP
 BAT_CHARGE_LIMIT_ENABLED=$BAT_CHARGE_LIMIT_ENABLED
 BAT_CHARGE_LIMIT_PCT=$BAT_CHARGE_LIMIT_PCT
 BAT_THERMAL_GUARD=$BAT_THERMAL_GUARD
 BAT_MAX_TEMP_C=$BAT_MAX_TEMP_C
 BAT_THERMAL_PAUSE_CHARGE=$BAT_THERMAL_PAUSE_CHARGE
+BAT_THERMAL_KEEP_CHARGING=$BAT_THERMAL_KEEP_CHARGING
 BAT_THERMAL_60HZ=$BAT_THERMAL_60HZ
 EOF
     mv "$tmp" "$CONFIG_FILE"
@@ -482,6 +494,8 @@ save_config_kv() {
         BAT_APP_STANDBY_RESTRICT) BAT_APP_STANDBY_RESTRICT="$(sanitize_bool "$v")" ;;
         BAT_GMS_DOZE) BAT_GMS_DOZE="$(sanitize_bool "$v")" ;;
         BAT_HOTSPOT_SAVER) BAT_HOTSPOT_SAVER="$(sanitize_bool "$v")" ;;
+        BAT_ALWAYS_BATTERY_SAVER) BAT_ALWAYS_BATTERY_SAVER="$(sanitize_bool "$v")" ;;
+        BAT_SCREEN_OFF_SLEEP) BAT_SCREEN_OFF_SLEEP="$(sanitize_bool "$v")" ;;
         BAT_CHARGE_LIMIT_ENABLED) BAT_CHARGE_LIMIT_ENABLED="$(sanitize_bool "$v")" ;;
         BAT_CHARGE_LIMIT_PCT)
             BAT_CHARGE_LIMIT_PCT="$(sanitize_int "$v" 80)"
@@ -495,6 +509,7 @@ save_config_kv() {
             if [ "$BAT_MAX_TEMP_C" -gt 44 ]; then BAT_MAX_TEMP_C=44; fi
             ;;
         BAT_THERMAL_PAUSE_CHARGE) BAT_THERMAL_PAUSE_CHARGE="$(sanitize_bool "$v")" ;;
+        BAT_THERMAL_KEEP_CHARGING) BAT_THERMAL_KEEP_CHARGING="$(sanitize_bool "$v")" ;;
         BAT_THERMAL_60HZ) BAT_THERMAL_60HZ="$(sanitize_bool "$v")" ;;
     esac
     write_current_config

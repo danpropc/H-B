@@ -80,7 +80,7 @@
   // Browser Preview Mock Backend (chỉ kích hoạt khi mở ngoài KernelSU WebView)
   // =========================================================================
   const mockState = {
-    version: '1.5.0',
+    version: '1.6.0',
     daemon_running: true,
     daemon_mode: 'netlink_event',
     dnsmasq_running: true,
@@ -107,6 +107,7 @@
       charge_ctrl_supported: true,
       charge_throttle_supported: true,
       charge_paused: false,
+      screen_sleep_active: false,
       thermal_level: 0,
     },
     capabilities: {
@@ -161,11 +162,14 @@
       BAT_APP_STANDBY_RESTRICT: 1,
       BAT_GMS_DOZE: 1,
       BAT_HOTSPOT_SAVER: 1,
+      BAT_ALWAYS_BATTERY_SAVER: 0,
+      BAT_SCREEN_OFF_SLEEP: 1,
       BAT_CHARGE_LIMIT_ENABLED: 0,
       BAT_CHARGE_LIMIT_PCT: 80,
       BAT_THERMAL_GUARD: 1,
       BAT_MAX_TEMP_C: 38,
       BAT_THERMAL_PAUSE_CHARGE: 1,
+      BAT_THERMAL_KEEP_CHARGING: 1,
       BAT_THERMAL_60HZ: 1,
     },
     clients: [

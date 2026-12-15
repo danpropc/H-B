@@ -187,10 +187,10 @@ cmd_status() {
 
     clients_json="$(emit_clients_json "$cur_iface")"
     battery_json="$(sh "$MODDIR/bin/battery.sh" stats 2>/dev/null | tr -d '\n')"
-    [ -n "$battery_json" ] || battery_json='{"capacity":0,"temp_c":0,"current_ma":0,"voltage_mv":0,"status":"Unknown","charge_ctrl_supported":false,"charge_throttle_supported":false,"charge_paused":false,"thermal_level":0}'
+    [ -n "$battery_json" ] || battery_json='{"capacity":0,"temp_c":0,"current_ma":0,"voltage_mv":0,"status":"Unknown","charge_ctrl_supported":false,"charge_throttle_supported":false,"charge_paused":false,"screen_sleep_active":false,"thermal_level":0}'
 
     printf '{'
-    printf '"version":"1.5.0",'
+    printf '"version":"1.6.0",'
     printf '"daemon_running":%s,' "$daemon_running"
     printf '"daemon_mode":"%s",' "$(json_escape "$daemon_mode")"
     printf '"dnsmasq_running":%s,' "$dnsmasq_running"
@@ -245,11 +245,14 @@ cmd_status() {
     printf '"BAT_APP_STANDBY_RESTRICT":%s,' "$BAT_APP_STANDBY_RESTRICT"
     printf '"BAT_GMS_DOZE":%s,' "$BAT_GMS_DOZE"
     printf '"BAT_HOTSPOT_SAVER":%s,' "$BAT_HOTSPOT_SAVER"
+    printf '"BAT_ALWAYS_BATTERY_SAVER":%s,' "$BAT_ALWAYS_BATTERY_SAVER"
+    printf '"BAT_SCREEN_OFF_SLEEP":%s,' "$BAT_SCREEN_OFF_SLEEP"
     printf '"BAT_CHARGE_LIMIT_ENABLED":%s,' "$BAT_CHARGE_LIMIT_ENABLED"
     printf '"BAT_CHARGE_LIMIT_PCT":%s,' "$BAT_CHARGE_LIMIT_PCT"
     printf '"BAT_THERMAL_GUARD":%s,' "$BAT_THERMAL_GUARD"
     printf '"BAT_MAX_TEMP_C":%s,' "$BAT_MAX_TEMP_C"
     printf '"BAT_THERMAL_PAUSE_CHARGE":%s,' "$BAT_THERMAL_PAUSE_CHARGE"
+    printf '"BAT_THERMAL_KEEP_CHARGING":%s,' "$BAT_THERMAL_KEEP_CHARGING"
     printf '"BAT_THERMAL_60HZ":%s' "$BAT_THERMAL_60HZ"
     printf '},'
     printf '"clients":%s' "$clients_json"

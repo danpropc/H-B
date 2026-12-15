@@ -12,7 +12,7 @@ export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor
 
 print_banner() {
     echo "========================================"
-    echo "      Hotspot Guard v1.5.0 Control      "
+    echo "      Hotspot Guard v1.6.0 Control      "
     echo "========================================"
 }
 

@@ -20,7 +20,7 @@
       </div>
       <div>
         <div class="brand-title">Hotspot Guard</div>
-        <div class="brand-sub" id="versionLabel">KernelSU Module • v1.5.0</div>
+        <div class="brand-sub" id="versionLabel">KernelSU Module • v1.6.0</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -415,12 +415,12 @@
         </div>
       </div>
 
-      <!-- Khống chế nhiệt độ pin dưới 38°C (Active Thermal Guard) -->
+      <!-- Khống chế nhiệt độ pin 24/7 dưới 38°C (4-Stage Continuous Cool-Charge Thermal Guard) -->
       <div class="card card-hero" id="thermalGuardCard">
         <div class="card-header" style="margin-bottom: 6px;">
           <div>
-            <h3 class="card-title">❄️ Khống chế nhiệt độ pin (&lt;38°C)</h3>
-            <p class="card-desc">Tự động giảm dòng sạc nhanh OPPO, tạm ngắt sạc và hạ xung CPU/GPU khi pin tiệm cận ngưỡng để giữ máy luôn mát dưới mức mục tiêu.</p>
+            <h3 class="card-title">❄️ Khống chế nhiệt độ 24/7 (&lt;38°C)</h3>
+            <p class="card-desc">Hoạt động cả khi KHÔNG phát Wi-Fi (chơi game, 5G, sạc nhanh). Tự giảm dòng sạc 4 cấp để chạm 38°C vẫn sạc liên tục mà không nóng.</p>
           </div>
           <label class="switch" aria-label="Bật khống chế nhiệt độ pin">
             <input type="checkbox" id="cfgThermalGuard" />
@@ -429,7 +429,7 @@
         </div>
 
         <div class="status-row" style="margin-top: 4px; margin-bottom: 10px;">
-          <span class="pill ok" id="pillThermalState"><span class="dot"></span> Trạng thái nhiệt: Mát (Cấp 0)</span>
+          <span class="pill ok" id="pillThermalState"><span class="dot"></span> Trạng thái nhiệt: Mát • Cấp 0</span>
         </div>
 
         <div id="thermalControlsWrap">
@@ -446,21 +446,28 @@
               <button class="chip" data-val="40">40°C</button>
             </div>
             <div class="scope-hint" id="thermalThresholdHint">
-              Bắt đầu giảm dòng sạc &amp; hạ CPU từ 36.5°C • Tạm ngắt sạc &amp; hạ sâu ở 37.7°C • Tự sạc lại khi mát về 35.8°C.
+              Cấp 1 (35.5°C): giảm sạc ~2A • Cấp 2 (36.5°C): sạc chậm ~1.2A • Cấp 3 (37.5°C): sạc duy trì ~0.5–0.6A (vẫn sạc, giữ &lt;38°C).
             </div>
           </div>
 
           <div class="setting-row">
             <div>
-              <div class="setting-title">Giảm dòng / Tạm ngắt sạc khi nóng</div>
-              <div class="setting-sub">Cắt nguồn nhiệt lớn nhất khi vừa sạc SuperVOOC vừa phát Wi-Fi 5G trên pin 78%</div>
+              <div class="setting-title">Điều tiết dòng sạc nhanh khi pin ấm</div>
+              <div class="setting-sub">Tự hạ dòng SuperVOOC qua OPPO oplus_chg cool_down / bcc_current / USB current</div>
             </div>
             <label class="switch"><input type="checkbox" id="cfgThermalPauseCharge" /><span class="switch-slider"></span></label>
           </div>
           <div class="setting-row">
             <div>
+              <div class="setting-title">Sạc duy trì siêu mát (Chạm 38°C vẫn sạc)</div>
+              <div class="setting-sub">Bật: giữ sạc liên tục ở dòng mát ~500–600mA thay vì cắt sạc (chỉ ngắt khẩn cấp nếu &gt;39.2°C). Tắt: ngắt sạc cứng ở 37.5°C</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfgThermalKeepCharging" /><span class="switch-slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
               <div class="setting-title">Tạm hạ 60Hz khi chạm ngưỡng nóng</div>
-              <div class="setting-sub">Tự động chuyển tạm xuống 60Hz ở Cấp 2 và trả lại 120Hz ngay khi pin mát</div>
+              <div class="setting-sub">Tự động chuyển tạm xuống 60Hz ở Cấp 3/4 và trả lại 120Hz ngay khi pin mát</div>
             </div>
             <label class="switch"><input type="checkbox" id="cfgThermal60Hz" /><span class="switch-slider"></span></label>
           </div>
@@ -471,26 +478,26 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Cấu hình nhanh Tối ưu Pin</h3>
-            <p class="card-desc">Chọn nhanh mức độ tối ưu phù hợp với tình trạng pin của máy</p>
+            <h3 class="card-title">Cấu hình nhanh Tối ưu Pin 24/7</h3>
+            <p class="card-desc">Áp dụng mọi lúc kể cả khi không chia sẻ Wi-Fi Hotspot</p>
           </div>
         </div>
         <div class="profile-grid">
           <button class="profile-btn" data-bat-preset="balanced">
             <div class="profile-name">🌿 Mát &amp; Mượt (120Hz)</div>
-            <div class="profile-meta">Doze 30s • Uclamp 75% • Tắt quét nền</div>
+            <div class="profile-meta">Sạc mát &lt;38°C • Doze 30s • Uclamp 75%</div>
           </button>
           <button class="profile-btn" data-bat-preset="extreme78">
-            <div class="profile-name">🔥 Cực hạn Pin 78%</div>
-            <div class="profile-meta">Doze 30s • Uclamp 55% • GMS Doze + Standby</div>
+            <div class="profile-name">🔥 Cực hạn 24/7 (Pin 78%)</div>
+            <div class="profile-meta">Sạc mát &lt;38°C • App Freezer • GPU 80% • Sleep tắt màn</div>
           </button>
           <button class="profile-btn" data-bat-preset="survival">
-            <div class="profile-name">🛡️ Sinh tồn tối đa</div>
-            <div class="profile-meta">Cực hạn + Khóa 60Hz + Dừng sạc 80%</div>
+            <div class="profile-name">🛡️ Sinh tồn tối đa 24/7</div>
+            <div class="profile-meta">Cực hạn + 60Hz + Battery Saver 24/7 + Sạc mát &lt;37°C</div>
           </button>
           <button class="profile-btn" id="btnRestoreBattery">
             <div class="profile-name">↩️ Khôi phục gốc</div>
-            <div class="profile-meta">Tắt mọi tinh chỉnh pin về mặc định ROM</div>
+            <div class="profile-meta">Tắt mọi tinh chỉnh pin &amp; nhiệt về mặc định ROM</div>
           </button>
         </div>
       </div>
@@ -499,16 +506,16 @@
       <div class="card" id="batControlsCard">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Tinh chỉnh pin chi tiết</h3>
-            <p class="card-desc">Mọi mục đều chạy 1 lần lúc khởi động/lưu, tốn 0% CPU chạy ngầm</p>
+            <h3 class="card-title">Tinh chỉnh pin cực hạn 24/7</h3>
+            <p class="card-desc">Hoạt động liên tục dù không bật Hotspot — 0% CPU chạy ngầm khi tắt màn hình</p>
           </div>
         </div>
 
         <div style="margin-bottom: 12px;">
-          <div class="speed-label" style="margin-bottom: 6px;">Mức trần hiệu năng CPU (Uclamp &amp; Big/Prime Cluster)</div>
+          <div class="speed-label" style="margin-bottom: 6px;">Mức trần hiệu năng CPU/GPU nền (Uclamp &amp; Big/Prime)</div>
           <div class="seg-control" style="grid-template-columns: repeat(2, 1fr);">
             <button class="seg-btn" id="btnBatBalanced" data-bprof="balanced">Cân bằng (75% • Mượt)</button>
-            <button class="seg-btn" id="btnBatExtreme" data-bprof="extreme">Cực hạn (55% • Siêu mát)</button>
+            <button class="seg-btn" id="btnBatExtreme" data-bprof="extreme">Cực hạn (CPU 55% • GPU 80%)</button>
           </div>
         </div>
 
@@ -521,15 +528,22 @@
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">Giới hạn trần CPU Uclamp &amp; cụm Big/Prime</div>
-            <div class="setting-sub">Cắt đỉnh điện áp hao pin nhất trên Cortex-X3/A715, giữ nguyên nhân nhỏ &amp; thermal gốc OPPO</div>
+            <div class="setting-title">Ngủ siêu sâu khi tắt màn hình (24/7)</div>
+            <div class="setting-sub">Tự nén CPU (uclamp 25/20/5) &amp; đẩy ngay vào Deep Doze mỗi khi tắt màn hình (tức thì khôi phục khi bật màn)</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatScreenSleep" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Giới hạn trần CPU Uclamp, Big/Prime &amp; GPU</div>
+            <div class="setting-sub">Cắt đỉnh điện áp hao pin/tỏa nhiệt trên Cortex-X3/A715 &amp; Adreno, giữ nguyên thermal gốc OPPO</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatCpuCap" /><span class="switch-slider"></span></label>
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">Tắt quét nền Wi-Fi / BLE &amp; 4G/5G luôn bật</div>
-            <div class="setting-sub">Tắt wifi_scan_always_enabled, ble_scan_always_enabled và mobile_data_always_on</div>
+            <div class="setting-title">App Freezer + Tắt quét nền Wi-Fi/BLE &amp; 4G/5G luôn bật</div>
+            <div class="setting-sub">Đóng băng app nền (cached_apps_freezer), tắt wifi/ble scan &amp; mobile_data_always_on</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatBgScan" /><span class="switch-slider"></span></label>
         </div>
@@ -542,8 +556,15 @@
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">Ép app mạng xã hội nặng vào Standby Restricted</div>
-            <div class="setting-sub">Hạn chế TikTok, Facebook, Instagram, Shopee, Bilibili chạy ngầm ăn pin</div>
+            <div class="setting-title">Bật Android Battery Saver 24/7 (kể cả tắt Hotspot)</div>
+            <div class="setting-sub">Giữ chế độ Tiết kiệm pin hệ thống luôn bật mọi lúc để chặn đồng bộ nền &amp; wakelock tối đa</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatAlwaysSaver" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Ép app mạng xã hội / video nặng vào Standby Restricted</div>
+            <div class="setting-sub">Hạn chế TikTok, Facebook, Instagram, Threads, YouTube, Netflix, Shopee, CapCut chạy ngầm (giữ nguyên Zalo/Messenger)</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatStandby" /><span class="switch-slider"></span></label>
         </div>
@@ -557,7 +578,7 @@
         <div class="setting-row">
           <div>
             <div class="setting-title">Tiết kiệm cực hạn khi đang phát Wi-Fi Hotspot</div>
-            <div class="setting-sub">Tự bật Android Battery Saver &amp; nén tiến trình nền (uclamp=10) lúc phát Wi-Fi, tự tắt khi dừng phát</div>
+            <div class="setting-sub">Tự bật Android Battery Saver &amp; nén tiến trình nền (uclamp=8) lúc phát Wi-Fi, tự tắt khi dừng phát</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatHotspotSaver" /><span class="switch-slider"></span></label>
         </div>

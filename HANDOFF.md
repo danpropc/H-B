@@ -1,9 +1,9 @@
 # HANDOFF — Hotspot Guard (KernelSU Module + WebUI)
 
 - **Repository**: `https://github.com/danpropc/ksu-hotspot-guard`
-- **Phiên bản hiện tại**: `v1.5.0` (`versionCode=150`)
+- **Phiên bản hiện tại**: `v1.6.0` (`versionCode=160`)
 - **Thiết bị mục tiêu chính**: **OPPO Find X6 Pro** (Snapdragon 8 Gen 2 / ColorOS / `oplus_chg` / pin dung lượng tối đa ~78%), root bằng **KernelSU / KernelSU-Next / APatch**
-- **Trạng thái kiểm thử**: `sh test.sh` — **PASS 100%** (strict POSIX `dash -n` & `sh -n`, `node --check`, unit tests, dry-run networking + Thermal Guard 3 cấp, CLI JSON schema, đóng gói & kiểm tra toàn vẹn `dist/HotspotGuard-KSU-v1.5.0.zip`, 0 ký tự CRLF).
+- **Trạng thái kiểm thử**: `sh test.sh` — **PASS 100%** (strict POSIX `dash -n` & `sh -n`, `node --check`, unit tests, dry-run networking + 4-stage Continuous Cool-Charge Thermal Guard + Screen-Off Ultra Sleep, CLI JSON schema, đóng gói & kiểm tra toàn vẹn `dist/HotspotGuard-KSU-v1.6.0.zip`, 0 ký tự CRLF).
 
 ---
 
@@ -17,11 +17,11 @@ Xây dựng module KernelSU có giao diện **WebUI offline hoàn toàn** (khôn
    - Kiểm soát riêng TikTok, YouTube, Facebook Reels, Instagram, Netflix, Twitch, Shopee Live, Bilibili/Douyin + tên miền tùy chỉnh.
    - 4 lớp bảo vệ: DNS wire-format (`INPUT` + `FORWARD`), TLS SNI TCP 443 (`tcp-reset`), chặn QUIC UDP 443, chặn DoT TCP 853 trên cả IPv4 & IPv6; bóp băng thông qua `CONNMARK` bit 29 (`0x20000000`) -> nhánh `tc` HTB tốc độ thấp.
    - Mở rộng bộ lọc `/system/etc/hosts` (AdAway / Re-Malwack) sang thiết bị Hotspot qua `dnsmasq :5354` + `NAT REDIRECT` + `conntrack` flush + chặn rò rỉ DNS IPv6.
-3. **Tối ưu Pin Cực Hạn (không placebo, 100% có thể khôi phục)**:
-   - Aggressive Doze (30 giây), giới hạn trần CPU `uclamp` + Big/Prime cluster (không `chmod 444`), tắt quét nền Wi-Fi/BLE & `mobile_data_always_on=0`, Standby Restricted, GMS Doze, khóa 60Hz AMOLED, Hotspot Battery Saver, Ngắt sạc bảo vệ pin chai theo %.
-4. **Khống chế nhiệt độ pin luôn dưới `38°C` (Active Thermal Guard 3 cấp)**:
-   - Giải quyết nguyên nhân máy lên `39.9°C` khi vừa sạc nhanh SuperVOOC + 5G + phát Hotspot `wlan2` cho 4 máy trên pin chai 78%.
-   - Tự động giảm dòng sạc nhanh OPPO (`oplus_chg/battery/cool_down=4`) từ `36.5°C` (Cấp 1), tạm ngắt sạc (`mmi_charging_enable=0`) + hạ CPU/GPU + tạm 60Hz từ `37.7°C` (Cấp 2), và tự mở sạc/khôi phục khi mát về `35.8°C` (Cấp 0, hysteresis `2°C`).
+3. **Tối ưu Pin Cực Hạn 24/7 (kể cả khi KHÔNG phát Hotspot, không placebo, 100% có thể khôi phục)**:
+   - App Freezer (`cached_apps_freezer=enabled`), Aggressive Doze (30s), Ngủ siêu sâu khi tắt màn hình (`uclamp 25/20/5` + `force-idle`), trần CPU `uclamp` + Big/Prime + GPU nền 80% (không `chmod 444`), tùy chọn Android Battery Saver 24/7, tắt quét nền Wi-Fi/BLE & `mobile_data_always_on=0`, Standby Restricted (giữ Zalo/Messenger), GMS Doze, khóa 60Hz AMOLED, Ngắt sạc bảo vệ pin chai theo %.
+4. **Sạc Duy Trì Siêu Mát & Khống chế nhiệt độ pin `< 38°C` 24/7 (4 cấp)**:
+   - Chạm 38°C **vẫn sạc liên tục** bằng cách giảm dòng 4 cấp qua `oplus_chg/battery/cool_down` (`2 -> 4 -> 6`), `bcc_current` (`2000 -> 1200 -> 600mA`), `constant_charge_current_max` & `usb/current_max` (`~500mA`), kết hợp hạ CPU/GPU + tạm 60Hz. Chỉ tạm ngắt sạc khẩn cấp nếu vượt `39.2°C` và tự mở sạc lại ở `37.8°C`.
+   - Hoạt động 24/7 cho mọi tác vụ (chơi game, 5G, quay video, sạc nhanh) kể cả khi tắt Hotspot hay tắt lọc mạng.
 
 ---
 
@@ -33,31 +33,31 @@ ksu-hotspot-guard/
 ├── test.sh                      # Bộ kiểm thử tự động toàn diện (7 nhóm test)
 ├── README.md                    # Hướng dẫn sử dụng & cài đặt
 ├── HANDOFF.md                   # Tài liệu bàn giao kỹ thuật (file này)
-├── .github/workflows/ci.yml     # GitHub Actions CI chạy sh test.sh
+├── .github/workflows/ci.yml     # GitHub Actions CI chạy sh test.sh & tự upload Release ZIP
 └── module/
-    ├── module.prop              # Metadata module (v1.5.0, versionCode=150)
+    ├── module.prop              # Metadata module (v1.6.0, versionCode=160)
     ├── customize.sh             # Installer KernelSU (giữ nguyên quyền/SELinux webroot)
     ├── service.sh               # Boot service (áp dụng pin + khởi chạy daemon bằng setsid)
     ├── action.sh                # Nút Action nhanh trong KernelSU Manager
     ├── uninstall.sh             # Gỡ sạch iptables/tc/dnsmasq + khôi phục 100% thiết lập pin
     ├── system/bin/hguard        # Lệnh nhanh Terminal (`su -c hguard [toggle|status|...]`)
     ├── bin/
-    │   ├── default.conf         # Cấu hình mặc định (Hotspot + AdBlock + Battery + Thermal <38°C)
+    │   ├── default.conf         # Cấu hình mặc định (Hotspot + AdBlock + Battery 24/7 + Cool-Charge <38°C)
     │   ├── common.sh            # Zero-fork config parser, sanitizers, detect_hotspot_iface (loại trừ wlan1 STA)
     │   ├── engine.sh            # Core tc HTB/fq_codel + iptables/ip6tables Connbytes DPI + dnsmasq proxy (setsid)
-    │   ├── battery.sh           # Extreme Battery + 3-stage Thermal Guard (<38°C) + live JSON telemetry
-    │   ├── daemon.sh            # Netlink event-driven daemon (0% CPU nền khi mát/tắt Hotspot; poll 12s khi sạc/ấm)
+    │   ├── battery.sh           # 24/7 Extreme Battery + 4-stage Continuous Cool-Charge (<38°C) + Screen-Off Sleep
+    │   ├── daemon.sh            # 24/7 0-fork thermal/screen watcher (10s khi màn sáng/sạc; netlink 0% CPU khi tắt màn)
     │   └── cli.sh               # JSON API cho WebUI + ensure_daemon_running() (setsid)
     └── webroot/
         ├── index.html           # Giao diện 5 tab: Tổng quan | Tốc độ | Chặn App | Thiết bị | Pin cực hạn
         ├── style.css            # Giao diện Dark/Light thích ứng mobile, thanh Save không đè nav bar
         ├── ksu.js               # Bridge gọi `ksu.exec()` thật + mock đầy đủ cho preview trình duyệt
-        └── app.js               # State management, slider trực tiếp từng máy, Thermal Guard live pill
+        └── app.js               # State management, slider trực tiếp từng máy, Thermal Guard 4 cấp
 ```
 
 ---
 
-## 3. Lịch sử nâng cấp (v1.0.0 -> v1.5.0)
+## 3. Lịch sử nâng cấp (v1.0.0 -> v1.6.0)
 
 | Phiên bản | Thay đổi chính |
 |---|---|
@@ -67,6 +67,7 @@ ksu-hotspot-guard/
 | **v1.3.0** | Sửa lỗi nóng máy & tụt pin trên OPPO Find X6 Pro: loại trừ Dual-WiFi `wlan1` STA khỏi false-positive Hotspot, tối ưu DPI bằng `xt_connbytes` (chỉ quét 5 gói đầu), daemon netlink ngủ sâu 0% CPU, zero-fork config parser, cache capabilities & hosts count. |
 | **v1.4.0** | Cải tiến WebUI 5 tab (thanh trượt tốc độ ngay trên từng thẻ thiết bị, tách riêng tab Chặn App, giữ chế độ cấu hình nhanh) + bổ sung **Extreme Battery Engine** (Aggressive Doze 30s, `uclamp`, tắt bg scan, Standby Restricted, GMS Doze, 60Hz, Hotspot Saver, Charge Limit %, live telemetry). |
 | **v1.5.0** | Bổ sung **Active Thermal Guard 3 cấp (`< 38°C`)** (`oplus_chg` `cool_down` + `mmi_charging_enable` + GPU Adreno `kgsl-3d0` + CPU `uclamp` + tạm 60Hz) + sửa dứt điểm lỗi `Daemon: Đã dừng` & `AdBlock: Chờ Hotspot` bằng `setsid` tách session khỏi `ksu.exec()`. |
+| **v1.6.0** | Nâng cấp **4-Stage Continuous Cool-Charge (<38°C)** (chạm 38°C vẫn sạc liên tục ở dòng siêu mát ~500-600mA / `cool_down=6`, chỉ ngắt khẩn cấp khi >39.2°C) + **Tiết kiệm pin & Khống chế nhiệt 24/7 kể cả khi KHÔNG phát Hotspot** (Screen-Off Ultra Sleep, App Freezer, GPU nền 80%, Always Battery Saver, 0-fork 10s watch khi màn sáng). |
 
 ---
 

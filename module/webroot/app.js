@@ -82,7 +82,7 @@
     },
   };
 
-  // Cấu hình nhanh Tối ưu Pin & Thermal Guard (<38°C)
+  // Cấu hình nhanh Tối ưu Pin 24/7 & Thermal Guard 4 cấp (<38°C)
   const BAT_PRESETS = {
     balanced: {
       BAT_OPT_ENABLED: 1,
@@ -94,10 +94,13 @@
       BAT_APP_STANDBY_RESTRICT: 1,
       BAT_GMS_DOZE: 0,
       BAT_HOTSPOT_SAVER: 1,
+      BAT_ALWAYS_BATTERY_SAVER: 0,
+      BAT_SCREEN_OFF_SLEEP: 1,
       BAT_CHARGE_LIMIT_ENABLED: 0,
       BAT_THERMAL_GUARD: 1,
       BAT_MAX_TEMP_C: 38,
       BAT_THERMAL_PAUSE_CHARGE: 1,
+      BAT_THERMAL_KEEP_CHARGING: 1,
       BAT_THERMAL_60HZ: 1,
     },
     extreme78: {
@@ -110,10 +113,13 @@
       BAT_APP_STANDBY_RESTRICT: 1,
       BAT_GMS_DOZE: 1,
       BAT_HOTSPOT_SAVER: 1,
+      BAT_ALWAYS_BATTERY_SAVER: 0,
+      BAT_SCREEN_OFF_SLEEP: 1,
       BAT_CHARGE_LIMIT_ENABLED: 0,
       BAT_THERMAL_GUARD: 1,
       BAT_MAX_TEMP_C: 38,
       BAT_THERMAL_PAUSE_CHARGE: 1,
+      BAT_THERMAL_KEEP_CHARGING: 1,
       BAT_THERMAL_60HZ: 1,
     },
     survival: {
@@ -126,11 +132,14 @@
       BAT_APP_STANDBY_RESTRICT: 1,
       BAT_GMS_DOZE: 1,
       BAT_HOTSPOT_SAVER: 1,
+      BAT_ALWAYS_BATTERY_SAVER: 1,
+      BAT_SCREEN_OFF_SLEEP: 1,
       BAT_CHARGE_LIMIT_ENABLED: 1,
       BAT_CHARGE_LIMIT_PCT: 80,
       BAT_THERMAL_GUARD: 1,
       BAT_MAX_TEMP_C: 37,
       BAT_THERMAL_PAUSE_CHARGE: 1,
+      BAT_THERMAL_KEEP_CHARGING: 1,
       BAT_THERMAL_60HZ: 1,
     },
   };
@@ -335,6 +344,7 @@
     const thOn = Number(draftConfig.BAT_THERMAL_GUARD) === 1;
     const maxTemp = Math.min(44, Math.max(35, Number(draftConfig.BAT_MAX_TEMP_C) || 38));
     const thPause = Number(draftConfig.BAT_THERMAL_PAUSE_CHARGE) === 1;
+    const thKeep = Number(draftConfig.BAT_THERMAL_KEEP_CHARGING) !== 0;
     const th60 = Number(draftConfig.BAT_THERMAL_60HZ) === 1;
 
     $('cfgBatEnabled').checked = batOn;
@@ -345,13 +355,19 @@
 
     $('cfgThermalGuard').checked = thOn;
     $('cfgThermalPauseCharge').checked = thPause;
+    $('cfgThermalKeepCharging').checked = thKeep;
     $('cfgThermal60Hz').checked = th60;
     $('thermalControlsWrap').style.opacity = thOn ? '1' : '0.45';
     $('thermalControlsWrap').style.pointerEvents = thOn ? 'auto' : 'none';
     $('rangeMaxTemp').value = maxTemp;
     $('labelMaxTemp').textContent = `${maxTemp}°C`;
-    $('thermalThresholdHint').textContent =
-      `Bắt đầu giảm dòng sạc & hạ CPU từ ${(maxTemp - 1.5).toFixed(1)}°C • Tạm ngắt sạc & hạ sâu ở ${(maxTemp - 0.3).toFixed(1)}°C • Tự sạc lại khi mát về ${(maxTemp - 2.2).toFixed(1)}°C.`;
+    const l1 = (maxTemp - 2.5).toFixed(1);
+    const l2 = (maxTemp - 1.5).toFixed(1);
+    const l3 = (maxTemp - 0.5).toFixed(1);
+    const l4 = (maxTemp + 1.2).toFixed(1);
+    $('thermalThresholdHint').textContent = thKeep
+      ? `Cấp 1 (${l1}°C): ~2A • Cấp 2 (${l2}°C): ~1.2A • Cấp 3 (${l3}°C): sạc duy trì ~0.5–0.6A (vẫn sạc, giữ <${maxTemp}°C) • Khẩn cấp: ${l4}°C.`
+      : `Cấp 1 (${l1}°C): ~2A • Cấp 2 (${l2}°C): ~1.2A • Cấp 3 (${l3}°C): ngắt sạc cứng để hạ nhiệt nhanh.`;
 
     const tempRow = document.querySelector('.chip-row[data-target="maxtemp"]');
     if (tempRow) {
@@ -364,9 +380,11 @@
     $('btnBatExtreme').className = `seg-btn ${prof === 'extreme' ? 'active-throttle' : ''}`;
 
     $('cfgBatDoze').checked = Number(draftConfig.BAT_AGGRESSIVE_DOZE) === 1;
+    $('cfgBatScreenSleep').checked = Number(draftConfig.BAT_SCREEN_OFF_SLEEP) === 1;
     $('cfgBatCpuCap').checked = Number(draftConfig.BAT_CPU_POWER_CAP) === 1;
     $('cfgBatBgScan').checked = Number(draftConfig.BAT_DISABLE_BG_SCAN) === 1;
     $('cfgBat60Hz').checked = Number(draftConfig.BAT_REFRESH_60HZ) === 1;
+    $('cfgBatAlwaysSaver').checked = Number(draftConfig.BAT_ALWAYS_BATTERY_SAVER) === 1;
     $('cfgBatStandby').checked = Number(draftConfig.BAT_APP_STANDBY_RESTRICT) === 1;
     $('cfgBatGmsDoze').checked = Number(draftConfig.BAT_GMS_DOZE) === 1;
     $('cfgBatHotspotSaver').checked = Number(draftConfig.BAT_HOTSPOT_SAVER) === 1;
@@ -384,7 +402,7 @@
       });
     }
 
-    // Live battery & Thermal Guard telemetry
+    // Live battery & 4-stage Thermal Guard telemetry
     const b = (serverData && serverData.battery) || {};
     const cap = Number(b.capacity) || 0;
     const temp = Number(b.temp_c) || 0;
@@ -395,58 +413,70 @@
     $('batCapVal').textContent = `${cap}%`;
     $('batStatusVal').textContent = `Trạng thái: ${b.status || '--'}`;
     $('batTempVal').textContent = `${temp.toFixed(1)}°C`;
-    $('batTempVal').style.color = (thLvl === 2 || temp >= maxTemp)
+    $('batTempVal').style.color = (thLvl >= 4 || temp >= maxTemp + 0.5)
       ? 'var(--danger)'
-      : (thLvl === 1 || temp >= maxTemp - 1.5)
+      : (thLvl >= 1 || temp >= maxTemp - 2.0)
         ? 'var(--warn)'
         : 'var(--primary)';
-    $('batTempHint').textContent = thLvl === 2
-      ? `Bảo vệ Cấp 2 (Đang giữ <${maxTemp}°C)`
-      : thLvl === 1
-        ? 'Đang hạ nhiệt Cấp 1 (Giảm dòng sạc)'
-        : temp >= maxTemp
-          ? `Vượt ngưỡng ${maxTemp}°C!`
-          : `Mát mẻ (< ${maxTemp}°C)`;
+    $('batTempHint').textContent = thLvl === 4
+      ? 'Khẩn cấp Cấp 4 (Tạm ngắt sạc làm mát)'
+      : thLvl === 3
+        ? (thKeep ? `Sạc duy trì Cấp 3 (<${maxTemp}°C)` : 'Cấp 3 (Đã ngắt sạc + hạ sâu)')
+        : thLvl === 2
+          ? 'Hạ nhiệt Cấp 2 (Sạc chậm ~1.2A)'
+          : thLvl === 1
+            ? 'Chặn nóng sớm Cấp 1 (Giảm sạc ~2A)'
+            : temp >= maxTemp
+              ? `Vượt ngưỡng ${maxTemp}°C!`
+              : `Mát mẻ (< ${maxTemp}°C)`;
     $('batCurrVal').textContent = `${curr > 0 ? '+' : ''}${curr} mA`;
     $('batVoltVal').textContent = `${volt} mV`;
     if (b.charge_paused) {
       $('batChargeCtrlState').textContent = 'Đang tạm ngắt sạc ✓';
     } else if (b.charge_ctrl_supported && b.charge_throttle_supported) {
-      $('batChargeCtrlState').textContent = 'Hỗ trợ ngắt & hạ dòng sạc ✓';
+      $('batChargeCtrlState').textContent = 'Hỗ trợ sạc duy trì & ngắt sạc ✓';
     } else if (b.charge_ctrl_supported) {
       $('batChargeCtrlState').textContent = 'Hỗ trợ ngắt sạc ✓';
     } else if (b.charge_throttle_supported) {
-      $('batChargeCtrlState').textContent = 'Hỗ trợ giảm dòng sạc ✓';
+      $('batChargeCtrlState').textContent = 'Hỗ trợ sạc duy trì siêu mát ✓';
     } else {
-      $('batChargeCtrlState').textContent = 'Kernel chưa mở node ngắt sạc';
+      $('batChargeCtrlState').textContent = 'Kernel chưa mở node sạc';
     }
 
     const pTh = $('pillThermalState');
     if (!batOn || !thOn) {
       pTh.className = 'pill';
-      pTh.innerHTML = '<span class="dot"></span> Khống chế nhiệt: Đang tắt';
-    } else if (thLvl === 2) {
+      pTh.innerHTML = '<span class="dot"></span> Khống chế nhiệt 24/7: Đang tắt';
+    } else if (thLvl === 4) {
       pTh.className = 'pill danger';
-      pTh.innerHTML = `<span class="dot"></span> Bảo vệ &lt;${maxTemp}°C • Cấp 2 (Tạm ngắt sạc + Hạ xung)`;
-    } else if (thLvl === 1) {
+      pTh.innerHTML = `<span class="dot"></span> Khẩn cấp • Cấp 4 (Tạm ngắt sạc đến &lt;${maxTemp}°C)`;
+    } else if (thLvl === 3) {
+      pTh.className = thKeep ? 'pill warn' : 'pill danger';
+      pTh.innerHTML = thKeep
+        ? `<span class="dot"></span> Sạc duy trì siêu mát • Cấp 3 (~0.5A, giữ &lt;${maxTemp}°C)`
+        : `<span class="dot"></span> Bảo vệ &lt;${maxTemp}°C • Cấp 3 (Ngắt sạc + Hạ xung)`;
+    } else if (thLvl === 2) {
       pTh.className = 'pill warn';
-      pTh.innerHTML = '<span class="dot"></span> Đang hạ nhiệt • Cấp 1 (Giảm dòng sạc + CPU/GPU)';
+      pTh.innerHTML = '<span class="dot"></span> Hạ nhiệt mạnh • Cấp 2 (Sạc chậm ~1.2A + CPU/GPU)';
+    } else if (thLvl === 1) {
+      pTh.className = 'pill info';
+      pTh.innerHTML = '<span class="dot"></span> Chặn nóng sớm • Cấp 1 (Giảm sạc ~2A)';
     } else {
       pTh.className = 'pill ok';
-      pTh.innerHTML = `<span class="dot"></span> Trạng thái nhiệt: Mát • Cấp 0 (&lt; ${maxTemp}°C)`;
+      pTh.innerHTML = `<span class="dot"></span> Trạng thái nhiệt 24/7: Mát • Cấp 0 (&lt; ${maxTemp}°C)`;
     }
 
     $('statDashBat').textContent = `${cap}% • ${temp.toFixed(1)}°C`;
     const pBat = $('pillBattery');
-    const batTempClass = (thLvl === 2 || temp >= maxTemp)
+    const batTempClass = (thLvl >= 4 || temp >= maxTemp + 0.5)
       ? 'danger'
-      : (thLvl === 1 || temp >= maxTemp - 1.5)
+      : (thLvl >= 2 || temp >= maxTemp - 1.5)
         ? 'warn'
         : (batOn ? 'ok' : '');
     pBat.className = batTempClass ? `pill ${batTempClass}` : 'pill';
     if (batOn) {
       const thSuffix = thLvl > 0 ? ` • Cấp ${thLvl}` : '';
-      pBat.innerHTML = `<span class="dot"></span> Pin: ${prof === 'extreme' ? 'Cực hạn' : 'Cân bằng'} (${temp.toFixed(1)}°C${thSuffix})`;
+      pBat.innerHTML = `<span class="dot"></span> Pin 24/7: ${prof === 'extreme' ? 'Cực hạn' : 'Cân bằng'} (${temp.toFixed(1)}°C${thSuffix})`;
     } else {
       pBat.innerHTML = `<span class="dot"></span> Pin: Mặc định (${temp.toFixed(1)}°C)`;
     }
@@ -455,7 +485,7 @@
   function renderDashboardAndSettings() {
     if (!serverData || !draftConfig) return;
 
-    $('versionLabel').textContent = `KernelSU Module • v${serverData.version || '1.5.0'}`;
+    $('versionLabel').textContent = `KernelSU Module • v${serverData.version || '1.6.0'}`;
     $('cfgEnabled').checked = Number(draftConfig.ENABLED) === 1;
 
     const pHotspot = $('pillHotspot');
@@ -972,6 +1002,8 @@
       draftConfig.BAT_REFRESH_60HZ = 0;
       draftConfig.BAT_CHARGE_LIMIT_ENABLED = 0;
       draftConfig.BAT_THERMAL_GUARD = 0;
+      draftConfig.BAT_ALWAYS_BATTERY_SAVER = 0;
+      draftConfig.BAT_SCREEN_OFF_SLEEP = 0;
       renderDashboardAndSettings();
       await saveConfigNow();
       await window.KsuBridge.exec(`${CLI} battery-restore`);
@@ -1065,15 +1097,18 @@
 
     const batToggleMap = [
       ['cfgBatDoze', 'BAT_AGGRESSIVE_DOZE'],
+      ['cfgBatScreenSleep', 'BAT_SCREEN_OFF_SLEEP'],
       ['cfgBatCpuCap', 'BAT_CPU_POWER_CAP'],
       ['cfgBatBgScan', 'BAT_DISABLE_BG_SCAN'],
       ['cfgBat60Hz', 'BAT_REFRESH_60HZ'],
+      ['cfgBatAlwaysSaver', 'BAT_ALWAYS_BATTERY_SAVER'],
       ['cfgBatStandby', 'BAT_APP_STANDBY_RESTRICT'],
       ['cfgBatGmsDoze', 'BAT_GMS_DOZE'],
       ['cfgBatHotspotSaver', 'BAT_HOTSPOT_SAVER'],
       ['cfgBatChargeLimit', 'BAT_CHARGE_LIMIT_ENABLED'],
       ['cfgThermalGuard', 'BAT_THERMAL_GUARD'],
       ['cfgThermalPauseCharge', 'BAT_THERMAL_PAUSE_CHARGE'],
+      ['cfgThermalKeepCharging', 'BAT_THERMAL_KEEP_CHARGING'],
       ['cfgThermal60Hz', 'BAT_THERMAL_60HZ'],
     ];
     batToggleMap.forEach(([elId, key]) => {
