@@ -1,0 +1,27 @@
+name: Test & Build KernelSU Module
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install verification tools
+        run: sudo apt-get update && sudo apt-get install -y dash zip unzip
+
+      - name: Run full test suite & build flashable ZIP
+        run: sh test.sh
+
+      - name: Upload built module ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HotspotGuard-KSU-module
+          path: dist/HotspotGuard-KSU-*.zip

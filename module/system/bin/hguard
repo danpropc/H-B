@@ -1,0 +1,92 @@
+#!/system/bin/sh
+# Hotspot Guard - Terminal Control Shortcut (`su -c hguard`)
+
+MODDIR="/data/adb/modules/hotspot_guard"
+if [ ! -d "$MODDIR" ]; then
+    echo "Lỗi: Không tìm thấy thư mục module tại $MODDIR" >&2
+    exit 1
+fi
+
+export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
+. "$MODDIR/bin/common.sh"
+
+print_banner() {
+    echo "========================================"
+    echo "      Hotspot Guard v1.5.0 Control      "
+    echo "========================================"
+}
+
+print_status() {
+    load_config
+    iface="$(detect_hotspot_iface 2>/dev/null || true)"
+    print_banner
+    if [ "$ENABLED" = "1" ]; then
+        echo "Trạng thái   : ĐANG BẬT"
+    else
+        echo "Trạng thái   : ĐANG TẮT"
+    fi
+    if [ -n "$iface" ]; then
+        echo "Hotspot      : Đang phát ($iface)"
+    else
+        echo "Hotspot      : Chưa bật"
+    fi
+    if [ "$SPEED_LIMIT_ENABLED" = "1" ]; then
+        echo "Giới hạn tốc : DL=${DOWNLOAD_KBPS} Kbps | UL=${UPLOAD_KBPS} Kbps (${SPEED_LIMIT_SCOPE})"
+    else
+        echo "Giới hạn tốc : Tắt"
+    fi
+    if [ "$ADBLOCK_HOSTS_ENABLED" = "1" ]; then
+        if is_dnsmasq_running; then
+            echo "AdBlock DNS  : Đang chạy (:5354 • /system/etc/hosts)"
+        else
+            echo "AdBlock DNS  : Đã bật (chờ Hotspot hoặc chưa thấy dnsmasq)"
+        fi
+    else
+        echo "AdBlock DNS  : Tắt"
+    fi
+    echo "========================================"
+}
+
+case "${1:-toggle}" in
+    toggle)
+        load_config
+        print_banner
+        if [ "$ENABLED" = "1" ]; then
+            echo "Trạng thái: [BẬT] -> [ĐANG TẮT...]"
+            save_config_kv "ENABLED" "0"
+            sh "$MODDIR/bin/engine.sh" clear >/dev/null 2>&1
+            echo "[+] Đã tắt Hotspot Guard và gỡ toàn bộ quy tắc."
+        else
+            echo "Trạng thái: [TẮT] -> [ĐANG BẬT...]"
+            save_config_kv "ENABLED" "1"
+            sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+            echo "[+] Đã bật Hotspot Guard (tốc độ + chặn app + AdBlock hosts)."
+        fi
+        echo "========================================"
+        ;;
+    on|enable)
+        save_config_kv "ENABLED" "1"
+        sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+        print_status
+        ;;
+    off|disable)
+        save_config_kv "ENABLED" "0"
+        sh "$MODDIR/bin/engine.sh" clear >/dev/null 2>&1
+        print_status
+        ;;
+    reload|apply)
+        sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+        echo "[+] Đã nạp lại toàn bộ quy tắc Hotspot Guard."
+        print_status
+        ;;
+    status)
+        print_status
+        ;;
+    log|logs)
+        sh "$MODDIR/bin/cli.sh" logs
+        ;;
+    *)
+        echo "Cách dùng: su -c hguard [toggle|on|off|status|reload|logs]"
+        exit 1
+        ;;
+esac

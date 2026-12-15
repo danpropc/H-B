@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Hotspot Guard — KernelSU WebUI</title>
+  <link rel="stylesheet" href="/internal/insets.css" onerror="this.remove()" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="M8.5 11.5a5 5 0 0 1 7 0"/>
+          <path d="M10.5 14a2.2 2.2 0 0 1 3 0"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">Hotspot Guard</div>
+        <div class="brand-sub" id="versionLabel">KernelSU Module • v1.5.0</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="icon-btn" id="btnTheme" title="Đổi giao diện Sáng/Tối" aria-label="Đổi giao diện">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="btnRefresh" title="Làm mới trạng thái" aria-label="Làm mới">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+          <polyline points="21 3 21 9 15 9"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="demo-banner" id="demoBanner">
+    <span>⚠ Đang mở ngoài KernelSU WebView — hiển thị dữ liệu mô phỏng (Preview Mode).</span>
+  </div>
+
+  <!-- Main Tabs -->
+  <main class="main">
+    <!-- TAB 1: TỔNG QUAN -->
+    <section class="tab-panel active" id="tab-dashboard">
+      <div class="card card-hero">
+        <div class="card-header" style="margin-bottom: 4px;">
+          <div>
+            <h2 class="card-title">Bảo vệ phát Wi-Fi Hotspot</h2>
+            <p class="card-desc" id="heroSubtitle">Đang kiểm tra trạng thái Hotspot...</p>
+          </div>
+          <label class="switch" aria-label="Bật tắt Hotspot Guard">
+            <input type="checkbox" id="cfgEnabled" />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+        <div class="status-row">
+          <span class="pill" id="pillHotspot"><span class="dot"></span> Hotspot: --</span>
+          <span class="pill" id="pillDaemon"><span class="dot"></span> Daemon: --</span>
+          <span class="pill" id="pillRules"><span class="dot"></span> Quy tắc: --</span>
+          <span class="pill" id="pillAdblock"><span class="dot"></span> AdBlock DNS: --</span>
+          <span class="pill" id="pillBattery"><span class="dot"></span> Pin: --</span>
+        </div>
+      </div>
+
+      <!-- Live Stats -->
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">↓ Tải xuống (Khách)</div>
+          <div class="stat-value" id="statDlSpeed">0 Kbps</div>
+          <div class="stat-sub" id="statDlCap">Giới hạn: --</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">↑ Tải lên (Khách)</div>
+          <div class="stat-value" id="statUlSpeed">0 Kbps</div>
+          <div class="stat-sub" id="statUlCap">Giới hạn: --</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">⛔ Gói tin đã chặn</div>
+          <div class="stat-value" id="statBlockedPkts">0</div>
+          <div class="stat-sub" id="statBlockedApps">App đang chặn: 0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">🔋 Pin &amp; Nhiệt độ</div>
+          <div class="stat-value" id="statDashBat">--%</div>
+          <div class="stat-sub" id="statClientCount">Thiết bị kết nối: 0</div>
+        </div>
+      </div>
+
+      <!-- Quick Profiles (Giữ lại đầy đủ các chế độ cấu hình nhanh!) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Chế độ cấu hình nhanh</h3>
+            <p class="card-desc">Áp dụng nhanh mức tốc độ &amp; chặn ứng dụng phổ biến chỉ với 1 chạm</p>
+          </div>
+        </div>
+        <div class="profile-grid">
+          <button class="profile-btn" data-profile="saver">
+            <div class="profile-name">🛡️ Tiết kiệm Data</div>
+            <div class="profile-meta">2 Mbps/máy • Chặn TikTok, YT, Netflix</div>
+          </button>
+          <button class="profile-btn" data-profile="balanced">
+            <div class="profile-name">⚖️ Cân bằng</div>
+            <div class="profile-meta">5 Mbps/máy • Chặn TikTok, Bóp YT 300K</div>
+          </button>
+          <button class="profile-btn" data-profile="video_only">
+            <div class="profile-name">🎬 Chỉ chặn Video</div>
+            <div class="profile-meta">Không giới hạn tốc độ • Chặn app Video</div>
+          </button>
+          <button class="profile-btn" data-profile="gentle">
+            <div class="profile-name">🐢 Bóp nhẹ Video</div>
+            <div class="profile-meta">4 Mbps/máy • Bóp TikTok/YT còn 256K</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- System Capabilities & Interface -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Hệ thống &amp; Giao diện Hotspot</h3>
+            <p class="card-desc">Tự động nhận diện ap0 / swlan0 / wlan1 (an toàn với Dual-WiFi OPPO ColorOS)</p>
+          </div>
+        </div>
+        <div style="margin-bottom: 12px;">
+          <select class="select-input" id="cfgIface">
+            <option value="auto">Tự động phát hiện (Khuyên dùng)</option>
+          </select>
+        </div>
+        <div class="status-row" id="capPills"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: TỐC ĐỘ MẶC ĐỊNH -->
+    <section class="tab-panel" id="tab-speed">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Giới hạn tốc độ mạng Hotspot mặc định</h3>
+            <p class="card-desc">Để kéo thanh tốc độ riêng cho từng máy kết nối, hãy mở tab <strong>Thiết bị</strong></p>
+          </div>
+          <label class="switch" aria-label="Bật giới hạn tốc độ">
+            <input type="checkbox" id="cfgSpeedEnabled" />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        <div id="speedControlsWrap">
+          <div style="margin-bottom: 12px;">
+            <div class="speed-label" style="margin-bottom: 6px;">Phạm vi áp dụng tốc độ mặc định</div>
+            <div class="seg-control" style="grid-template-columns: repeat(2, 1fr);">
+              <button class="seg-btn" id="btnScopePerDevice" data-scope="per_device">Mỗi thiết bị độc lập</button>
+              <button class="seg-btn" id="btnScopeShared" data-scope="shared">Chia chung tổng</button>
+            </div>
+            <div class="scope-hint" id="scopeHint">
+              Mỗi thiết bị kết nối nhận riêng tối đa mức tốc độ bên dưới (có thể kéo thanh tốc độ riêng cho từng máy trong tab Thiết bị).
+            </div>
+          </div>
+
+          <!-- Download -->
+          <div class="speed-group">
+            <div class="speed-header">
+              <span class="speed-label">Tốc độ Tải xuống (Download)</span>
+              <span class="speed-val" id="labelDlVal">5.0 Mbps</span>
+            </div>
+            <input type="range" id="rangeDl" min="0" max="50000" step="256" value="5000" />
+            <div class="chip-row" data-target="dl">
+              <button class="chip" data-val="512">512 Kbps</button>
+              <button class="chip" data-val="1024">1 Mbps</button>
+              <button class="chip" data-val="2048">2 Mbps</button>
+              <button class="chip" data-val="5000">5 Mbps</button>
+              <button class="chip" data-val="10240">10 Mbps</button>
+              <button class="chip" data-val="20480">20 Mbps</button>
+              <button class="chip" data-val="0">Không giới hạn</button>
+            </div>
+          </div>
+
+          <!-- Upload -->
+          <div class="speed-group">
+            <div class="speed-header">
+              <span class="speed-label">Tốc độ Tải lên (Upload)</span>
+              <span class="speed-val" id="labelUlVal">2.0 Mbps</span>
+            </div>
+            <input type="range" id="rangeUl" min="0" max="30000" step="256" value="2000" />
+            <div class="chip-row" data-target="ul">
+              <button class="chip" data-val="512">512 Kbps</button>
+              <button class="chip" data-val="1024">1 Mbps</button>
+              <button class="chip" data-val="2000">2 Mbps</button>
+              <button class="chip" data-val="5120">5 Mbps</button>
+              <button class="chip" data-val="10240">10 Mbps</button>
+              <button class="chip" data-val="0">Không giới hạn</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Throttle Speed Card -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Băng thông cho chế độ "Bóp tốc độ"</h3>
+            <p class="card-desc">Áp dụng riêng cho các app tốn dữ liệu (YouTube, TikTok...) đang đặt chế độ Bóp tốc trong tab <strong>Chặn App</strong>.</p>
+          </div>
+        </div>
+        <div class="speed-group" style="border-top:none; padding-top:0;">
+          <div class="speed-header">
+            <span class="speed-label">Mức bóp băng thông Video</span>
+            <span class="speed-val" id="labelThrVal" style="color:var(--warn);">300 Kbps</span>
+          </div>
+          <input type="range" id="rangeThr" min="64" max="2048" step="32" value="300" />
+          <div class="chip-row" data-target="thr">
+            <button class="chip" data-val="128">128 Kbps</button>
+            <button class="chip" data-val="256">256 Kbps</button>
+            <button class="chip" data-val="300">300 Kbps</button>
+            <button class="chip" data-val="512">512 Kbps</button>
+            <button class="chip" data-val="1024">1 Mbps</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CHẶN APP & TÊN MIỀN (ĐẶT RIÊNG BIỆT) -->
+    <section class="tab-panel" id="tab-apps">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Chặn / Bóp ứng dụng tốn dữ liệu</h3>
+            <p class="card-desc"><strong>Cho phép</strong>: bình thường • <strong>Bóp tốc</strong>: video tự hạ 144p–240p • <strong>Chặn hẳn</strong>: chặn 4 lớp (DNS + SNI + QUIC)</p>
+          </div>
+        </div>
+        <div class="app-list" id="appList"></div>
+      </div>
+
+      <!-- Custom Domains -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Tên miền tùy chỉnh</h3>
+            <p class="card-desc">Thêm bất kỳ tên miền nào muốn chặn hoặc bóp tốc độ khi phát Wi-Fi</p>
+          </div>
+        </div>
+        <div class="seg-control" style="grid-template-columns: repeat(2, 1fr); margin-bottom: 10px;">
+          <button class="seg-btn" id="btnCustomBlock" data-cmode="block">Chặn hẳn</button>
+          <button class="seg-btn" id="btnCustomThrottle" data-cmode="throttle">Bóp tốc độ</button>
+        </div>
+        <div class="input-row">
+          <input type="text" class="text-input" id="inputDomain" placeholder="VD: vimeo.com, dailymotion.com..." />
+          <button class="btn btn-primary" id="btnAddDomain">Thêm</button>
+        </div>
+        <div class="tag-list" id="customDomainTags"></div>
+      </div>
+
+      <!-- AdBlock Hosts Extension -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🛡️ Chặn quảng cáo cho Hotspot (AdAway / Re-Malwack)</h3>
+            <p class="card-desc" id="hostsInfoText">Mở rộng danh sách /system/etc/hosts sang mọi thiết bị kết nối Hotspot qua proxy dnsmasq (:5354)</p>
+          </div>
+        </div>
+        <div class="setting-row" style="border-top:none; padding-top:0;">
+          <div>
+            <div class="setting-title">Chia sẻ bộ lọc /system/etc/hosts</div>
+            <div class="setting-sub">Chuyển hướng DNS (53 → 5354), xóa DNAT Android &amp; flush conntrack tự động</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgAdblockHosts" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Chặn rò rỉ DNS IPv6 (UDP/TCP 53)</div>
+            <div class="setting-sub">Ngăn mạng 4G/5G IPv6 lách bộ lọc quảng cáo &amp; tên miền</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBlockIpv6Dns" /><span class="switch-slider"></span></label>
+        </div>
+        <div style="margin-top: 10px;">
+          <div class="setting-title" style="margin-bottom: 6px;">DNS đầu nguồn (Upstream DNS cho dnsmasq)</div>
+          <select class="select-input" id="cfgUpstreamDns">
+            <option value="1.1.1.1,8.8.8.8">Cloudflare + Google (1.1.1.1, 8.8.8.8) — Khuyên dùng</option>
+            <option value="94.140.14.14,94.140.15.15">AdGuard DNS — Chặn thêm QC (94.140.14.14)</option>
+            <option value="9.9.9.9,149.112.112.112">Quad9 Security (9.9.9.9)</option>
+            <option value="8.8.8.8,8.8.4.4">Google Public DNS (8.8.8.8)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Advanced Protection -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Lớp bảo vệ nâng cao</h3>
+            <p class="card-desc">Chống lách bộ lọc trên Android 12–16 (DPI chỉ quét 5 gói đầu để tiết kiệm pin)</p>
+          </div>
+        </div>
+        <div class="setting-row" style="border-top:none; padding-top:0;">
+          <div>
+            <div class="setting-title">Chặn QUIC / HTTP3 (UDP 443)</div>
+            <div class="setting-sub">Ép YouTube &amp; TikTok chạy qua HTTPS TCP 443 để lọc SNI chính xác 100%</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBlockQuic" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Chặn DNS-over-TLS (TCP 853)</div>
+            <div class="setting-sub">Ngăn thiết bị khách dùng Private DNS lách bộ lọc tên miền</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBlockDot" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Áp dụng lọc cho cả IPv6</div>
+            <div class="setting-sub">Quan trọng với nhà mạng cấp song song IPv4/IPv6</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgFilterIpv6" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Tắt BPF/Hardware Tether Offload khi cần</div>
+            <div class="setting-sub">Chỉ tắt trong lúc phát Wi-Fi có giới hạn tốc độ/lọc SNI, tự bật lại khi tắt Hotspot</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgDisableOffload" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Chặn luôn app trên máy phát (UID)</div>
+            <div class="setting-sub">Khi đang bật Hotspot, chặn luôn các app đặt "Chặn hẳn" trên chính điện thoại này</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBlockLocal" /><span class="switch-slider"></span></label>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: THIẾT BỊ (THANH TRƯỢT TỐC ĐỘ TRỰC TIẾP TỪNG MÁY) -->
+    <section class="tab-panel" id="tab-devices">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Thiết bị đang kết nối Hotspot</h3>
+            <p class="card-desc">Kéo trực tiếp thanh tốc độ Download / Upload riêng cho từng máy, cấp VIP hoặc chặn</p>
+          </div>
+          <button class="btn btn-sm" id="btnRefreshClients">Quét lại</button>
+        </div>
+        <div id="clientList" style="display:flex; flex-direction:column; gap:12px;"></div>
+      </div>
+
+      <!-- Offline Managed MACs -->
+      <div class="card" id="cardManagedMacs" style="display:none;">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Danh sách MAC đã cấu hình</h3>
+            <p class="card-desc">Các thiết bị đã đặt tốc độ riêng, VIP hoặc chặn (kể cả khi đang ngắt kết nối)</p>
+          </div>
+        </div>
+        <div class="tag-list" id="managedMacTags"></div>
+      </div>
+
+      <!-- Logs & Maintenance -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Nhật ký &amp; Điều khiển Daemon</h3>
+            <p class="card-desc">Theo dõi quá trình hoạt động của mạng &amp; tối ưu pin</p>
+          </div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+          <button class="btn btn-sm btn-primary" id="btnReloadRules">Nạp lại quy tắc</button>
+          <button class="btn btn-sm" id="btnRestartDaemon">Khởi động lại Daemon</button>
+          <button class="btn btn-sm" id="btnRefreshLogs">Tải log</button>
+          <button class="btn btn-sm btn-danger" id="btnClearLogs">Xóa log</button>
+        </div>
+        <div class="log-box" id="logBox">Đang tải nhật ký...</div>
+      </div>
+    </section>
+
+    <!-- TAB 5: TỐI ƯU PIN CỰC HẠN (CHO MÁY PIN CHAI 78%) -->
+    <section class="tab-panel" id="tab-battery">
+      <div class="card card-hero">
+        <div class="card-header" style="margin-bottom: 4px;">
+          <div>
+            <h2 class="card-title">🔋 Tối ưu Pin Cực Hạn</h2>
+            <p class="card-desc">Tối ưu thật (không placebo, không khóa chmod 444, khôi phục 100% khi tắt) — thiết kế cho máy pin chai ~78% &amp; Snapdragon 8 Gen 2.</p>
+          </div>
+          <label class="switch" aria-label="Bật tối ưu pin cực hạn">
+            <input type="checkbox" id="cfgBatEnabled" />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Live Battery Telemetry -->
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">🔋 Mức pin hiện tại</div>
+          <div class="stat-value" id="batCapVal">--%</div>
+          <div class="stat-sub" id="batStatusVal">Trạng thái: --</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">🌡️ Nhiệt độ pin</div>
+          <div class="stat-value" id="batTempVal">--°C</div>
+          <div class="stat-sub" id="batTempHint">Lý tưởng &lt; 37°C</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">⚡ Dòng điện thực</div>
+          <div class="stat-value" id="batCurrVal">-- mA</div>
+          <div class="stat-sub">Âm = xả pin, Dương = sạc</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">🔌 Điện áp pin</div>
+          <div class="stat-value" id="batVoltVal">-- mV</div>
+          <div class="stat-sub" id="batChargeCtrlState">Ngắt sạc: --</div>
+        </div>
+      </div>
+
+      <!-- Khống chế nhiệt độ pin dưới 38°C (Active Thermal Guard) -->
+      <div class="card card-hero" id="thermalGuardCard">
+        <div class="card-header" style="margin-bottom: 6px;">
+          <div>
+            <h3 class="card-title">❄️ Khống chế nhiệt độ pin (&lt;38°C)</h3>
+            <p class="card-desc">Tự động giảm dòng sạc nhanh OPPO, tạm ngắt sạc và hạ xung CPU/GPU khi pin tiệm cận ngưỡng để giữ máy luôn mát dưới mức mục tiêu.</p>
+          </div>
+          <label class="switch" aria-label="Bật khống chế nhiệt độ pin">
+            <input type="checkbox" id="cfgThermalGuard" />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        <div class="status-row" style="margin-top: 4px; margin-bottom: 10px;">
+          <span class="pill ok" id="pillThermalState"><span class="dot"></span> Trạng thái nhiệt: Mát (Cấp 0)</span>
+        </div>
+
+        <div id="thermalControlsWrap">
+          <div class="speed-group" style="border-top: none; padding-top: 2px;">
+            <div class="speed-header">
+              <span class="speed-label">Ngưỡng nhiệt độ tối đa mục tiêu</span>
+              <span class="speed-val" id="labelMaxTemp">38°C</span>
+            </div>
+            <input type="range" id="rangeMaxTemp" min="35" max="44" step="1" value="38" />
+            <div class="chip-row" data-target="maxtemp">
+              <button class="chip" data-val="36">36°C (Siêu mát)</button>
+              <button class="chip" data-val="37">37°C</button>
+              <button class="chip" data-val="38">38°C (Khuyên dùng)</button>
+              <button class="chip" data-val="40">40°C</button>
+            </div>
+            <div class="scope-hint" id="thermalThresholdHint">
+              Bắt đầu giảm dòng sạc &amp; hạ CPU từ 36.5°C • Tạm ngắt sạc &amp; hạ sâu ở 37.7°C • Tự sạc lại khi mát về 35.8°C.
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Giảm dòng / Tạm ngắt sạc khi nóng</div>
+              <div class="setting-sub">Cắt nguồn nhiệt lớn nhất khi vừa sạc SuperVOOC vừa phát Wi-Fi 5G trên pin 78%</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfgThermalPauseCharge" /><span class="switch-slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Tạm hạ 60Hz khi chạm ngưỡng nóng</div>
+              <div class="setting-sub">Tự động chuyển tạm xuống 60Hz ở Cấp 2 và trả lại 120Hz ngay khi pin mát</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cfgThermal60Hz" /><span class="switch-slider"></span></label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Battery Quick Presets -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Cấu hình nhanh Tối ưu Pin</h3>
+            <p class="card-desc">Chọn nhanh mức độ tối ưu phù hợp với tình trạng pin của máy</p>
+          </div>
+        </div>
+        <div class="profile-grid">
+          <button class="profile-btn" data-bat-preset="balanced">
+            <div class="profile-name">🌿 Mát &amp; Mượt (120Hz)</div>
+            <div class="profile-meta">Doze 30s • Uclamp 75% • Tắt quét nền</div>
+          </button>
+          <button class="profile-btn" data-bat-preset="extreme78">
+            <div class="profile-name">🔥 Cực hạn Pin 78%</div>
+            <div class="profile-meta">Doze 30s • Uclamp 55% • GMS Doze + Standby</div>
+          </button>
+          <button class="profile-btn" data-bat-preset="survival">
+            <div class="profile-name">🛡️ Sinh tồn tối đa</div>
+            <div class="profile-meta">Cực hạn + Khóa 60Hz + Dừng sạc 80%</div>
+          </button>
+          <button class="profile-btn" id="btnRestoreBattery">
+            <div class="profile-name">↩️ Khôi phục gốc</div>
+            <div class="profile-meta">Tắt mọi tinh chỉnh pin về mặc định ROM</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Detailed Battery Controls -->
+      <div class="card" id="batControlsCard">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Tinh chỉnh pin chi tiết</h3>
+            <p class="card-desc">Mọi mục đều chạy 1 lần lúc khởi động/lưu, tốn 0% CPU chạy ngầm</p>
+          </div>
+        </div>
+
+        <div style="margin-bottom: 12px;">
+          <div class="speed-label" style="margin-bottom: 6px;">Mức trần hiệu năng CPU (Uclamp &amp; Big/Prime Cluster)</div>
+          <div class="seg-control" style="grid-template-columns: repeat(2, 1fr);">
+            <button class="seg-btn" id="btnBatBalanced" data-bprof="balanced">Cân bằng (75% • Mượt)</button>
+            <button class="seg-btn" id="btnBatExtreme" data-bprof="extreme">Cực hạn (55% • Siêu mát)</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Aggressive Doze (Ngủ sâu sau 30 giây)</div>
+            <div class="setting-sub">Ép Android vào Deep Doze ngay khi tắt màn hình thay vì chờ 30–60 phút (giảm tụt pin chờ)</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatDoze" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Giới hạn trần CPU Uclamp &amp; cụm Big/Prime</div>
+            <div class="setting-sub">Cắt đỉnh điện áp hao pin nhất trên Cortex-X3/A715, giữ nguyên nhân nhỏ &amp; thermal gốc OPPO</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatCpuCap" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Tắt quét nền Wi-Fi / BLE &amp; 4G/5G luôn bật</div>
+            <div class="setting-sub">Tắt wifi_scan_always_enabled, ble_scan_always_enabled và mobile_data_always_on</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatBgScan" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Khóa màn hình 60Hz (AMOLED Saver)</div>
+            <div class="setting-sub">Giảm ngay ~15–20% mức tiêu thụ pin sáng màn hình (tắt để về lại 120Hz gốc)</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBat60Hz" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Ép app mạng xã hội nặng vào Standby Restricted</div>
+            <div class="setting-sub">Hạn chế TikTok, Facebook, Instagram, Shopee, Bilibili chạy ngầm ăn pin</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatStandby" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">GMS Doze (Cho Google Play Services ngủ sâu)</div>
+            <div class="setting-sub">Giảm đáng kể wakelock từ Google Play Services khi tắt màn hình</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatGmsDoze" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Tiết kiệm cực hạn khi đang phát Wi-Fi Hotspot</div>
+            <div class="setting-sub">Tự bật Android Battery Saver &amp; nén tiến trình nền (uclamp=10) lúc phát Wi-Fi, tự tắt khi dừng phát</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatHotspotSaver" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Bảo vệ pin chai: Tự ngắt sạc ở ngưỡng %</div>
+            <div class="setting-sub">Giữ pin không nạp đầy 100% quá lâu (tránh chai thêm từ mức 78%, hỗ trợ OPPO oplus_chg)</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatChargeLimit" /><span class="switch-slider"></span></label>
+        </div>
+
+        <div class="speed-group" id="chargeLimitSliderWrap" style="margin-top:4px;">
+          <div class="speed-header">
+            <span class="speed-label">Ngưỡng dừng sạc bảo vệ pin</span>
+            <span class="speed-val" id="labelChargePct">80%</span>
+          </div>
+          <input type="range" id="rangeChargePct" min="60" max="95" step="5" value="80" />
+          <div class="chip-row" data-target="charge">
+            <button class="chip" data-val="75">75%</button>
+            <button class="chip" data-val="80">80% (Khuyên dùng)</button>
+            <button class="chip" data-val="85">85%</button>
+            <button class="chip" data-val="90">90%</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Floating Unsaved Changes Bar -->
+  <div class="save-bar" id="saveBar">
+    <span class="save-bar-text">Có thay đổi chưa áp dụng</span>
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-sm" id="btnDiscard">Hủy</button>
+      <button class="btn btn-sm btn-primary" id="btnSave">Lưu &amp; Áp dụng</button>
+    </div>
+  </div>
+
+  <!-- Bottom Navigation (5 Tabs) -->
+  <nav class="bottom-nav" aria-label="Điều hướng chính">
+    <button class="nav-btn active" data-tab="dashboard">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+      <span>Tổng quan</span>
+    </button>
+    <button class="nav-btn" data-tab="speed">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+      <span>Tốc độ</span>
+    </button>
+    <button class="nav-btn" data-tab="apps">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+      <span>Chặn App</span>
+    </button>
+    <button class="nav-btn" data-tab="devices">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+      <span>Thiết bị</span>
+    </button>
+    <button class="nav-btn" data-tab="battery">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><path d="M11 10l-2 2h4l-2 2"/></svg>
+      <span>Pin cực hạn</span>
+    </button>
+  </nav>
+
+  <div class="toast" id="toastEl"></div>
+
+  <script src="ksu.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
