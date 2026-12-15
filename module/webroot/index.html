@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Hotspot Guard — KernelSU WebUI</title>
+  <title>H&amp;B — Hotspot and Battery manager</title>
   <link rel="stylesheet" href="/internal/insets.css" onerror="this.remove()" />
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -19,8 +19,8 @@
         </svg>
       </div>
       <div>
-        <div class="brand-title">Hotspot Guard</div>
-        <div class="brand-sub" id="versionLabel">KernelSU Module • v1.6.0</div>
+        <div class="brand-title">H&amp;B</div>
+        <div class="brand-sub" id="versionLabel">Hotspot and Battery manager • v2.0.0</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -50,10 +50,10 @@
       <div class="card card-hero">
         <div class="card-header" style="margin-bottom: 4px;">
           <div>
-            <h2 class="card-title">Bảo vệ phát Wi-Fi Hotspot</h2>
-            <p class="card-desc" id="heroSubtitle">Đang kiểm tra trạng thái Hotspot...</p>
+            <h2 class="card-title">H&amp;B — Quản lý Hotspot, Chặn QC &amp; Pin 24/7</h2>
+            <p class="card-desc" id="heroSubtitle">Đang kiểm tra trạng thái hệ thống...</p>
           </div>
-          <label class="switch" aria-label="Bật tắt Hotspot Guard">
+          <label class="switch" aria-label="Bật tắt H&amp;B">
             <input type="checkbox" id="cfgEnabled" />
             <span class="switch-slider"></span>
           </label>
@@ -62,7 +62,7 @@
           <span class="pill" id="pillHotspot"><span class="dot"></span> Hotspot: --</span>
           <span class="pill" id="pillDaemon"><span class="dot"></span> Daemon: --</span>
           <span class="pill" id="pillRules"><span class="dot"></span> Quy tắc: --</span>
-          <span class="pill" id="pillAdblock"><span class="dot"></span> AdBlock DNS: --</span>
+          <span class="pill" id="pillAdblock"><span class="dot"></span> AdBlock 24/7: --</span>
           <span class="pill" id="pillBattery"><span class="dot"></span> Pin: --</span>
         </div>
       </div>
@@ -91,7 +91,7 @@
         </div>
       </div>
 
-      <!-- Quick Profiles (Giữ lại đầy đủ các chế độ cấu hình nhanh!) -->
+      <!-- Quick Profiles -->
       <div class="card">
         <div class="card-header">
           <div>
@@ -124,7 +124,7 @@
         <div class="card-header">
           <div>
             <h3 class="card-title">Hệ thống &amp; Giao diện Hotspot</h3>
-            <p class="card-desc">Tự động nhận diện ap0 / swlan0 / wlan1 (an toàn với Dual-WiFi OPPO ColorOS)</p>
+            <p class="card-desc">Tự động nhận diện ap0 / swlan0 / wlan1 (an toàn với Dual-WiFi ColorOS 15.0.0.861)</p>
           </div>
         </div>
         <div style="margin-bottom: 12px;">
@@ -142,7 +142,7 @@
         <div class="card-header">
           <div>
             <h3 class="card-title">Giới hạn tốc độ mạng Hotspot mặc định</h3>
-            <p class="card-desc">Để kéo thanh tốc độ riêng cho từng máy kết nối, hãy mở tab <strong>Thiết bị</strong></p>
+            <p class="card-desc">Để đặt tên gợi nhớ &amp; điều chỉnh tốc độ riêng cho từng máy, hãy mở tab <strong>Thiết bị</strong></p>
           </div>
           <label class="switch" aria-label="Bật giới hạn tốc độ">
             <input type="checkbox" id="cfgSpeedEnabled" />
@@ -158,7 +158,7 @@
               <button class="seg-btn" id="btnScopeShared" data-scope="shared">Chia chung tổng</button>
             </div>
             <div class="scope-hint" id="scopeHint">
-              Mỗi thiết bị kết nối nhận riêng tối đa mức tốc độ bên dưới (có thể kéo thanh tốc độ riêng cho từng máy trong tab Thiết bị).
+              Mỗi thiết bị kết nối nhận riêng tối đa mức tốc độ bên dưới (có thể tùy chỉnh riêng trong tab Thiết bị).
             </div>
           </div>
 
@@ -204,7 +204,7 @@
         <div class="card-header">
           <div>
             <h3 class="card-title">Băng thông cho chế độ "Bóp tốc độ"</h3>
-            <p class="card-desc">Áp dụng riêng cho các app tốn dữ liệu (YouTube, TikTok...) đang đặt chế độ Bóp tốc trong tab <strong>Chặn App</strong>.</p>
+            <p class="card-desc">Áp dụng riêng cho các app tốn dữ liệu (YouTube, TikTok...) đặt chế độ Bóp tốc trong tab <strong>Chặn App &amp; QC</strong>.</p>
           </div>
         </div>
         <div class="speed-group" style="border-top:none; padding-top:0;">
@@ -224,24 +224,84 @@
       </div>
     </section>
 
-    <!-- TAB 3: CHẶN APP & TÊN MIỀN (ĐẶT RIÊNG BIỆT) -->
+    <!-- TAB 3: CHẶN APP & CHẶN QUẢNG CÁO 24/7 -->
     <section class="tab-panel" id="tab-apps">
+      <!-- AdBlock 24/7 + Hotspot + Custom Domain Blocklist -->
+      <div class="card card-hero">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🛡️ Chặn quảng cáo 24/7 (Máy chính + Hotspot)</h3>
+            <p class="card-desc" id="hostsInfoText">Tự động chặn quảng cáo trên Wi-Fi/4G/5G kể cả khi tắt Hotspot, tích hợp sẵn bộ lọc gọn nhẹ &amp; gộp /system/etc/hosts.</p>
+          </div>
+        </div>
+
+        <div class="warn-banner" id="privateDnsWarn">
+          ⚠️ Máy đang bật <strong>Private DNS cố định</strong> (DNS riêng tư theo tên miền). Để kích hoạt chặn quảng cáo 24/7 trên máy chính, hãy chuyển Private DNS sang <strong>Tự động</strong> hoặc <strong>Tắt</strong> trong Cài đặt mạng.
+        </div>
+
+        <div class="setting-row" style="border-top:none; padding-top:0;">
+          <div>
+            <div class="setting-title">Chặn quảng cáo 24/7 trên máy chính (không cần bật Hotspot)</div>
+            <div class="setting-sub">Chuyển hướng DNS OUTPUT :53 → dnsmasq :5354 (loại trừ owner dnsmasq chống vòng lặp &amp; tự fail-open)</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgAdblockLocal" /><span class="switch-slider"></span></label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Dùng chung bộ lọc quảng cáo cho thiết bị Hotspot</div>
+            <div class="setting-sub">Mọi máy kết nối Wi-Fi phát ra tự động hưởng bộ lọc (trừ máy VIP), tự xóa DNAT cạnh tranh</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgAdblockHosts" /><span class="switch-slider"></span></label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Chặn rò rỉ DNS IPv6 (UDP/TCP 53)</div>
+            <div class="setting-sub">Ngăn mạng 4G/5G IPv6 lách bộ lọc quảng cáo &amp; tên miền trên Hotspot</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBlockIpv6Dns" /><span class="switch-slider"></span></label>
+        </div>
+
+        <div style="margin-top: 10px;">
+          <div class="setting-title" style="margin-bottom: 6px;">DNS đầu nguồn (Upstream DNS cho dnsmasq :5354)</div>
+          <select class="select-input" id="cfgUpstreamDns">
+            <option value="1.1.1.1,8.8.8.8">Cloudflare + Google (1.1.1.1, 8.8.8.8) — Khuyên dùng</option>
+            <option value="94.140.14.14,94.140.15.15">AdGuard DNS — Chặn thêm QC (94.140.14.14)</option>
+            <option value="9.9.9.9,149.112.112.112">Quad9 Security (9.9.9.9)</option>
+            <option value="8.8.8.8,8.8.4.4">Google Public DNS (8.8.8.8)</option>
+          </select>
+        </div>
+
+        <!-- Custom Website Blocklist (24/7 Main Phone + Hotspot) -->
+        <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);">
+          <div class="setting-title">🚫 Chặn trang web tùy biến (áp dụng tức thì cho máy chính &amp; Hotspot)</div>
+          <div class="setting-sub">Tự động ghi IPv4 (0.0.0.0) &amp; IPv6 (::) vào dnsmasq, nạp lại &amp; xóa conntrack DNS ngay lập tức</div>
+          <div class="input-row">
+            <input type="text" class="text-input" id="inputAdblockDomain" placeholder="VD: ads.example.com, facebook.com..." />
+            <button class="btn btn-primary" id="btnAddAdblockDomain">Chặn</button>
+          </div>
+          <div class="domain-list" id="adblockDomainList"></div>
+        </div>
+      </div>
+
+      <!-- Hotspot App Blocker -->
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Chặn / Bóp ứng dụng tốn dữ liệu</h3>
+            <h3 class="card-title">Chặn / Bóp ứng dụng tốn dữ liệu (Hotspot)</h3>
             <p class="card-desc"><strong>Cho phép</strong>: bình thường • <strong>Bóp tốc</strong>: video tự hạ 144p–240p • <strong>Chặn hẳn</strong>: chặn 4 lớp (DNS + SNI + QUIC)</p>
           </div>
         </div>
         <div class="app-list" id="appList"></div>
       </div>
 
-      <!-- Custom Domains -->
+      <!-- Custom Hotspot App Domains (block / throttle) -->
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Tên miền tùy chỉnh</h3>
-            <p class="card-desc">Thêm bất kỳ tên miền nào muốn chặn hoặc bóp tốc độ khi phát Wi-Fi</p>
+            <h3 class="card-title">Tên miền tùy chỉnh riêng cho Hotspot</h3>
+            <p class="card-desc">Chặn hẳn hoặc bóp tốc độ tên miền cụ thể chỉ trên máy kết nối Hotspot</p>
           </div>
         </div>
         <div class="seg-control" style="grid-template-columns: repeat(2, 1fr); margin-bottom: 10px;">
@@ -255,45 +315,12 @@
         <div class="tag-list" id="customDomainTags"></div>
       </div>
 
-      <!-- AdBlock Hosts Extension -->
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h3 class="card-title">🛡️ Chặn quảng cáo cho Hotspot (AdAway / Re-Malwack)</h3>
-            <p class="card-desc" id="hostsInfoText">Mở rộng danh sách /system/etc/hosts sang mọi thiết bị kết nối Hotspot qua proxy dnsmasq (:5354)</p>
-          </div>
-        </div>
-        <div class="setting-row" style="border-top:none; padding-top:0;">
-          <div>
-            <div class="setting-title">Chia sẻ bộ lọc /system/etc/hosts</div>
-            <div class="setting-sub">Chuyển hướng DNS (53 → 5354), xóa DNAT Android &amp; flush conntrack tự động</div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfgAdblockHosts" /><span class="switch-slider"></span></label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-title">Chặn rò rỉ DNS IPv6 (UDP/TCP 53)</div>
-            <div class="setting-sub">Ngăn mạng 4G/5G IPv6 lách bộ lọc quảng cáo &amp; tên miền</div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfgBlockIpv6Dns" /><span class="switch-slider"></span></label>
-        </div>
-        <div style="margin-top: 10px;">
-          <div class="setting-title" style="margin-bottom: 6px;">DNS đầu nguồn (Upstream DNS cho dnsmasq)</div>
-          <select class="select-input" id="cfgUpstreamDns">
-            <option value="1.1.1.1,8.8.8.8">Cloudflare + Google (1.1.1.1, 8.8.8.8) — Khuyên dùng</option>
-            <option value="94.140.14.14,94.140.15.15">AdGuard DNS — Chặn thêm QC (94.140.14.14)</option>
-            <option value="9.9.9.9,149.112.112.112">Quad9 Security (9.9.9.9)</option>
-            <option value="8.8.8.8,8.8.4.4">Google Public DNS (8.8.8.8)</option>
-          </select>
-        </div>
-      </div>
-
       <!-- Advanced Protection -->
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Lớp bảo vệ nâng cao</h3>
-            <p class="card-desc">Chống lách bộ lọc trên Android 12–16 (DPI chỉ quét 5 gói đầu để tiết kiệm pin)</p>
+            <h3 class="card-title">Lớp bảo vệ nâng cao &amp; Fast-Path</h3>
+            <p class="card-desc">Fast-Path ESTABLISHED giảm tải CPU khi phát Wi-Fi tốc độ cao (DPI chỉ quét 5 gói đầu)</p>
           </div>
         </div>
         <div class="setting-row" style="border-top:none; padding-top:0;">
@@ -306,7 +333,7 @@
         <div class="setting-row">
           <div>
             <div class="setting-title">Chặn DNS-over-TLS (TCP 853)</div>
-            <div class="setting-sub">Ngăn thiết bị khách dùng Private DNS lách bộ lọc tên miền</div>
+            <div class="setting-sub">Ngăn lách bộ lọc quảng cáo &amp; tên miền qua DoT (tự nhường khi bật Private DNS cố định)</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBlockDot" /><span class="switch-slider"></span></label>
         </div>
@@ -320,7 +347,7 @@
         <div class="setting-row">
           <div>
             <div class="setting-title">Tắt BPF/Hardware Tether Offload khi cần</div>
-            <div class="setting-sub">Chỉ tắt trong lúc phát Wi-Fi có giới hạn tốc độ/lọc SNI, tự bật lại khi tắt Hotspot</div>
+            <div class="setting-sub">Chỉ tắt khi thực sự có luật giới hạn tốc độ hoặc chặn app; tự bật lại khi không dùng</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgDisableOffload" /><span class="switch-slider"></span></label>
         </div>
@@ -334,25 +361,25 @@
       </div>
     </section>
 
-    <!-- TAB 4: THIẾT BỊ (THANH TRƯỢT TỐC ĐỘ TRỰC TIẾP TỪNG MÁY) -->
+    <!-- TAB 4: THIẾT BỊ (ĐẶT TÊN GỢI NHỚ + GIỚI HẠN TỐC ĐỘ ĐỘC LẬP TỪNG MÁY) -->
     <section class="tab-panel" id="tab-devices">
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Thiết bị đang kết nối Hotspot</h3>
-            <p class="card-desc">Kéo trực tiếp thanh tốc độ Download / Upload riêng cho từng máy, cấp VIP hoặc chặn</p>
+            <h3 class="card-title">Quản lý thiết bị kết nối Hotspot</h3>
+            <p class="card-desc">Đặt tên gợi nhớ bền vững theo MAC (không mất khi đổi IP DHCP) &amp; chỉnh tốc độ tức thì không rớt mạng máy khác</p>
           </div>
           <button class="btn btn-sm" id="btnRefreshClients">Quét lại</button>
         </div>
         <div id="clientList" style="display:flex; flex-direction:column; gap:12px;"></div>
       </div>
 
-      <!-- Offline Managed MACs -->
+      <!-- Offline Managed MACs & Saved Aliases -->
       <div class="card" id="cardManagedMacs" style="display:none;">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Danh sách MAC đã cấu hình</h3>
-            <p class="card-desc">Các thiết bị đã đặt tốc độ riêng, VIP hoặc chặn (kể cả khi đang ngắt kết nối)</p>
+            <h3 class="card-title">Thiết bị đã lưu (Tên gợi nhớ / Tốc độ / VIP / Chặn)</h3>
+            <p class="card-desc">Lưu bền vững trên /data/adb/hotspot_guard — tự nhận diện lại khi thiết bị kết nối lần sau</p>
           </div>
         </div>
         <div class="tag-list" id="managedMacTags"></div>
@@ -363,7 +390,7 @@
         <div class="card-header">
           <div>
             <h3 class="card-title">Nhật ký &amp; Điều khiển Daemon</h3>
-            <p class="card-desc">Theo dõi quá trình hoạt động của mạng &amp; tối ưu pin</p>
+            <p class="card-desc">Daemon hướng sự kiện siêu gọn (0% CPU khi nhàn rỗi)</p>
           </div>
         </div>
         <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
@@ -376,13 +403,13 @@
       </div>
     </section>
 
-    <!-- TAB 5: TỐI ƯU PIN CỰC HẠN (CHO MÁY PIN CHAI 78%) -->
+    <!-- TAB 5: PIN CỰC HẠN & THERMAL GUARD (35–45°C, GIỮ NGUYÊN 120Hz/LTPO) -->
     <section class="tab-panel" id="tab-battery">
       <div class="card card-hero">
         <div class="card-header" style="margin-bottom: 4px;">
           <div>
-            <h2 class="card-title">🔋 Tối ưu Pin Cực Hạn</h2>
-            <p class="card-desc">Tối ưu thật (không placebo, không khóa chmod 444, khôi phục 100% khi tắt) — thiết kế cho máy pin chai ~78% &amp; Snapdragon 8 Gen 2.</p>
+            <h2 class="card-title">🔋 Tối ưu Pin Cực Hạn &amp; Thermal Guard</h2>
+            <p class="card-desc">Tương thích mượt mà <strong>ColorOS 15.0.0.861</strong> — <strong>KHÔNG khóa 60Hz</strong> (giữ nguyên 120Hz/LTPO), không force-idle gây trễ thông báo, khôi phục 100% khi tắt.</p>
           </div>
           <label class="switch" aria-label="Bật tối ưu pin cực hạn">
             <input type="checkbox" id="cfgBatEnabled" />
@@ -401,7 +428,7 @@
         <div class="stat-box">
           <div class="stat-label">🌡️ Nhiệt độ pin</div>
           <div class="stat-value" id="batTempVal">--°C</div>
-          <div class="stat-sub" id="batTempHint">Lý tưởng &lt; 37°C</div>
+          <div class="stat-sub" id="batTempHint">Lý tưởng &lt; 38°C</div>
         </div>
         <div class="stat-box">
           <div class="stat-label">⚡ Dòng điện thực</div>
@@ -415,12 +442,12 @@
         </div>
       </div>
 
-      <!-- Khống chế nhiệt độ pin 24/7 dưới 38°C (4-Stage Continuous Cool-Charge Thermal Guard) -->
+      <!-- 4-Stage Continuous Cool-Charge Thermal Guard (35°C – 45°C) -->
       <div class="card card-hero" id="thermalGuardCard">
         <div class="card-header" style="margin-bottom: 6px;">
           <div>
-            <h3 class="card-title">❄️ Khống chế nhiệt độ 24/7 (&lt;38°C)</h3>
-            <p class="card-desc">Hoạt động cả khi KHÔNG phát Wi-Fi (chơi game, 5G, sạc nhanh). Tự giảm dòng sạc 4 cấp để chạm 38°C vẫn sạc liên tục mà không nóng.</p>
+            <h3 class="card-title">❄️ Khống chế nhiệt độ tối đa (35°C – 45°C)</h3>
+            <p class="card-desc">Nội suy tỷ lệ thuận 4 cấp giảm dòng sạc &amp; xung CPU/GPU theo ngưỡng bạn chọn — tự giữ mát và mở lại sạc duy trì khi nguội.</p>
           </div>
           <label class="switch" aria-label="Bật khống chế nhiệt độ pin">
             <input type="checkbox" id="cfgThermalGuard" />
@@ -434,19 +461,25 @@
 
         <div id="thermalControlsWrap">
           <div class="speed-group" style="border-top: none; padding-top: 2px;">
-            <div class="speed-header">
-              <span class="speed-label">Ngưỡng nhiệt độ tối đa mục tiêu</span>
-              <span class="speed-val" id="labelMaxTemp">38°C</span>
+            <div class="speed-header" style="align-items: center;">
+              <span class="speed-label">Giới hạn nhiệt độ tối đa (35 – 45°C)</span>
+              <div class="temp-input-wrap">
+                <input type="number" class="num-input" id="inputMaxTemp" min="35" max="45" step="0.5" value="38" inputmode="decimal" aria-label="Nhập nhiệt độ tối đa (°C)" />
+                <span class="speed-val" id="labelMaxTempUnit">°C</span>
+              </div>
             </div>
-            <input type="range" id="rangeMaxTemp" min="35" max="44" step="1" value="38" />
+            <input type="range" id="rangeMaxTemp" min="35" max="45" step="0.5" value="38" />
+            <div class="validation-msg" id="tempValidationMsg">Giá trị phải nằm trong khoảng 35°C đến 45°C (bước 0.5°C).</div>
             <div class="chip-row" data-target="maxtemp">
-              <button class="chip" data-val="36">36°C (Siêu mát)</button>
-              <button class="chip" data-val="37">37°C</button>
+              <button class="chip" data-val="35">35°C</button>
+              <button class="chip" data-val="36.5">36.5°C</button>
               <button class="chip" data-val="38">38°C (Khuyên dùng)</button>
               <button class="chip" data-val="40">40°C</button>
+              <button class="chip" data-val="42">42°C</button>
+              <button class="chip" data-val="45">45°C</button>
             </div>
             <div class="scope-hint" id="thermalThresholdHint">
-              Cấp 1 (35.5°C): giảm sạc ~2A • Cấp 2 (36.5°C): sạc chậm ~1.2A • Cấp 3 (37.5°C): sạc duy trì ~0.5–0.6A (vẫn sạc, giữ &lt;38°C).
+              Cấp 1 (35.5°C): ~2A • Cấp 2 (36.5°C): ~1.2A • Cấp 3 (37.5°C): sạc duy trì ~0.5–0.6A • Khẩn cấp: 39.2°C.
             </div>
           </div>
 
@@ -459,17 +492,17 @@
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-title">Sạc duy trì siêu mát (Chạm 38°C vẫn sạc)</div>
-              <div class="setting-sub">Bật: giữ sạc liên tục ở dòng mát ~500–600mA thay vì cắt sạc (chỉ ngắt khẩn cấp nếu &gt;39.2°C). Tắt: ngắt sạc cứng ở 37.5°C</div>
+              <div class="setting-title">Sạc duy trì siêu mát (Chạm ngưỡng vẫn sạc)</div>
+              <div class="setting-sub">Bật: giữ sạc liên tục ở dòng mát ~500–600mA thay vì cắt sạc (chỉ ngắt khẩn cấp nếu vượt Cấp 4). Tắt: ngắt sạc cứng ở Cấp 3</div>
             </div>
             <label class="switch"><input type="checkbox" id="cfgThermalKeepCharging" /><span class="switch-slider"></span></label>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-title">Tạm hạ 60Hz khi chạm ngưỡng nóng</div>
-              <div class="setting-sub">Tự động chuyển tạm xuống 60Hz ở Cấp 3/4 và trả lại 120Hz ngay khi pin mát</div>
+              <div class="setting-title">❄️ Hồ sơ tản nhiệt chủ động khi phát Wi-Fi (Hotspot Cool Mode)</div>
+              <div class="setting-sub">Hạ nhẹ trần nhân Big/Prime &amp; hạn chế đồng bộ nền khi bật Hotspot; hạ sớm ngưỡng nhiệt 1.0°C nếu vừa phát vừa sạc</div>
             </div>
-            <label class="switch"><input type="checkbox" id="cfgThermal60Hz" /><span class="switch-slider"></span></label>
+            <label class="switch"><input type="checkbox" id="cfgHotspotCoolMode" /><span class="switch-slider"></span></label>
           </div>
         </div>
       </div>
@@ -479,7 +512,7 @@
         <div class="card-header">
           <div>
             <h3 class="card-title">Cấu hình nhanh Tối ưu Pin 24/7</h3>
-            <p class="card-desc">Áp dụng mọi lúc kể cả khi không chia sẻ Wi-Fi Hotspot</p>
+            <p class="card-desc">Tất cả cấu hình đều giữ nguyên tần số quét 120Hz/LTPO mượt mà trên ColorOS 15</p>
           </div>
         </div>
         <div class="profile-grid">
@@ -489,11 +522,11 @@
           </button>
           <button class="profile-btn" data-bat-preset="extreme78">
             <div class="profile-name">🔥 Cực hạn 24/7 (Pin 78%)</div>
-            <div class="profile-meta">Sạc mát &lt;38°C • App Freezer • GPU 80% • Sleep tắt màn</div>
+            <div class="profile-meta">Sạc mát &lt;38°C • App Freezer • GPU 80% • Cool Hotspot</div>
           </button>
           <button class="profile-btn" data-bat-preset="survival">
-            <div class="profile-name">🛡️ Sinh tồn tối đa 24/7</div>
-            <div class="profile-meta">Cực hạn + 60Hz + Battery Saver 24/7 + Sạc mát &lt;37°C</div>
+            <div class="profile-name">🛡️ Siêu mát &amp; Bền pin 24/7</div>
+            <div class="profile-meta">Cực hạn + Sạc mát &lt;37°C + Dừng sạc 80% (giữ 120Hz)</div>
           </button>
           <button class="profile-btn" id="btnRestoreBattery">
             <div class="profile-name">↩️ Khôi phục gốc</div>
@@ -506,8 +539,8 @@
       <div class="card" id="batControlsCard">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Tinh chỉnh pin cực hạn 24/7</h3>
-            <p class="card-desc">Hoạt động liên tục dù không bật Hotspot — 0% CPU chạy ngầm khi tắt màn hình</p>
+            <h3 class="card-title">Tinh chỉnh pin cực hạn 24/7 (ColorOS 15.0.0.861)</h3>
+            <p class="card-desc">Tạm dừng đọc cảm biến nhiệt hoàn toàn khi tắt màn hình + không sạc</p>
           </div>
         </div>
 
@@ -521,15 +554,15 @@
 
         <div class="setting-row">
           <div>
-            <div class="setting-title">Aggressive Doze (Ngủ sâu sau 30 giây)</div>
-            <div class="setting-sub">Ép Android vào Deep Doze ngay khi tắt màn hình thay vì chờ 30–60 phút (giảm tụt pin chờ)</div>
+            <div class="setting-title">Aggressive Doze (Android 15 device_config • 30 giây)</div>
+            <div class="setting-sub">Rút ngắn thời gian vào Doze tự nhiên (không force-idle nên không trễ thông báo Zalo/Messenger)</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatDoze" /><span class="switch-slider"></span></label>
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">Ngủ siêu sâu khi tắt màn hình (24/7)</div>
-            <div class="setting-sub">Tự nén CPU (uclamp 25/20/5) &amp; đẩy ngay vào Deep Doze mỗi khi tắt màn hình (tức thì khôi phục khi bật màn)</div>
+            <div class="setting-title">Nén CPU khi tắt màn hình (24/7)</div>
+            <div class="setting-sub">Tự hạ trần uclamp (25/20/5) khi tắt màn hình và mở lại ngay khi bật màn (an toàn cho thông báo)</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatScreenSleep" /><span class="switch-slider"></span></label>
         </div>
@@ -549,38 +582,31 @@
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">Khóa màn hình 60Hz (AMOLED Saver)</div>
-            <div class="setting-sub">Giảm ngay ~15–20% mức tiêu thụ pin sáng màn hình (tắt để về lại 120Hz gốc)</div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfgBat60Hz" /><span class="switch-slider"></span></label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-title">Bật Android Battery Saver 24/7 (kể cả tắt Hotspot)</div>
-            <div class="setting-sub">Giữ chế độ Tiết kiệm pin hệ thống luôn bật mọi lúc để chặn đồng bộ nền &amp; wakelock tối đa</div>
-          </div>
-          <label class="switch"><input type="checkbox" id="cfgBatAlwaysSaver" /><span class="switch-slider"></span></label>
-        </div>
-        <div class="setting-row">
-          <div>
             <div class="setting-title">Ép app mạng xã hội / video nặng vào Standby Restricted</div>
-            <div class="setting-sub">Hạn chế TikTok, Facebook, Instagram, Threads, YouTube, Netflix, Shopee, CapCut chạy ngầm (giữ nguyên Zalo/Messenger)</div>
+            <div class="setting-sub">Hạn chế TikTok, Facebook, Instagram, Threads, YouTube, Netflix, Shopee, CapCut chạy ngầm (giữ Zalo/Messenger)</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatStandby" /><span class="switch-slider"></span></label>
         </div>
         <div class="setting-row">
           <div>
             <div class="setting-title">GMS Doze (Cho Google Play Services ngủ sâu)</div>
-            <div class="setting-sub">Giảm đáng kể wakelock từ Google Play Services khi tắt màn hình</div>
+            <div class="setting-sub">Giảm wakelock từ Google Play Services khi tắt màn hình</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatGmsDoze" /><span class="switch-slider"></span></label>
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-title">Tiết kiệm cực hạn khi đang phát Wi-Fi Hotspot</div>
-            <div class="setting-sub">Tự bật Android Battery Saver &amp; nén tiến trình nền (uclamp=8) lúc phát Wi-Fi, tự tắt khi dừng phát</div>
+            <div class="setting-title">Bật thêm Android Battery Saver khi phát Wi-Fi (Tùy chọn)</div>
+            <div class="setting-sub">Tắt mặc định để ColorOS không hạ tần số quét; Hotspot Cool Mode phía trên đã đủ chống nóng</div>
           </div>
           <label class="switch"><input type="checkbox" id="cfgBatHotspotSaver" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Bật Android Battery Saver 24/7 (Tùy chọn)</div>
+            <div class="setting-sub">Chủ động bật chế độ Tiết kiệm pin hệ thống (cmd power set-mode 1) mọi lúc</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cfgBatAlwaysSaver" /><span class="switch-slider"></span></label>
         </div>
         <div class="setting-row">
           <div>

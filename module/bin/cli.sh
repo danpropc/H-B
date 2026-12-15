@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Hotspot Guard v1.1.0 - JSON CLI API for KernelSU WebUI and Terminal Control
+# H&B (Hotspot and Battery manager) v2.0.0 - JSON CLI API for KernelSU WebUI and Terminal Control
 
 MODDIR="${0%/*}/.."
 . "$MODDIR/bin/common.sh"
@@ -41,7 +41,24 @@ remove_mac_from_list() {
     printf '%s' "$list" | tr ',' '\n' | awk -v m="$mac" 'NF && tolower($0)!=m { if (out != "") out = out ","; out = out $0 } END { printf "%s", out }'
 }
 
-# Liệt kê danh sách thiết bị đang kết nối vào Wi-Fi Hotspot dạng JSON array
+add_csv_item() {
+    item="$1"
+    list="$2"
+    case ",$list," in
+        *",$item,"*) printf '%s' "$list" ;;
+        *)
+            if [ -z "$list" ]; then printf '%s' "$item"; else printf '%s,%s' "$list" "$item"; fi
+            ;;
+    esac
+}
+
+remove_csv_item() {
+    item="$1"
+    list="$2"
+    printf '%s' "$list" | tr ',' '\n' | awk -v d="$item" 'NF && $0!=d { if (out != "") out = out ","; out = out $0 } END { printf "%s", out }'
+}
+
+# Liệt kê danh sách thiết bị đang kết nối vào Wi-Fi Hotspot (kết hợp ip neigh + /proc/net/arp + dnsmasq.leases + aliases)
 emit_clients_json() {
     iface="$1"
     printf '['
@@ -49,11 +66,25 @@ emit_clients_json() {
     neigh_out=""
     if [ -n "${HSG_MOCK_CLIENTS:-}" ]; then
         neigh_out="$(printf '%s\n' "$HSG_MOCK_CLIENTS" | awk 'NF>=2 {print $1, tolower($2), "REACHABLE"}')"
-    elif [ -n "$iface" ] && command -v ip >/dev/null 2>&1; then
-        neigh_out="$(ip -4 neigh show dev "$iface" 2>/dev/null | awk '$1 ~ /^[0-9]+\./ && $5 ~ /^[0-9a-fA-F:]+$/ && $6 != "FAILED" {print $1, tolower($5), $6}')"
-        if [ -z "$neigh_out" ] && [ -r /proc/net/arp ]; then
-            neigh_out="$(awk -v dev="$iface" 'NR>1 && $6==dev && $4!="00:00:00:00:00:00" {print $1, tolower($4), ($3=="0x2"?"REACHABLE":"STALE")}' /proc/net/arp 2>/dev/null)"
+    elif [ -n "$iface" ]; then
+        if command -v ip >/dev/null 2>&1; then
+            neigh_out="$(ip -4 neigh show dev "$iface" 2>/dev/null | awk '$1 ~ /^[0-9]+\./ && $5 ~ /^[0-9a-fA-F:]+$/ && $6 != "FAILED" {print $1, tolower($5), $6}')"
         fi
+        if [ -r /proc/net/arp ]; then
+            arp_out="$(awk -v dev="$iface" 'NR>1 && $6==dev && $4!="00:00:00:00:00:00" {print $1, tolower($4), ($3=="0x2"?"REACHABLE":"STALE")}' /proc/net/arp 2>/dev/null)"
+            if [ -n "$arp_out" ]; then
+                neigh_out="$(printf '%s\n%s\n' "$neigh_out" "$arp_out" | awk 'NF>=3 && !seen[$2]++ {print $1, $2, $3}')"
+            fi
+        fi
+        # Bổ sung thiết bị từ DHCP lease (nếu ARP tạm nghỉ)
+        for lf in /data/misc/dhcp/dnsmasq.leases /data/misc/apexdata/com.android.tethering/misc/dhcp/dnsmasq.leases /data/misc/net/dnsmasq.leases; do
+            if [ -r "$lf" ]; then
+                lease_out="$(awk 'NF>=4 && $3 ~ /^[0-9]+\./ && $2 ~ /^[0-9a-fA-F:]+$/ {print $3, tolower($2), "DHCP_LEASE"}' "$lf" 2>/dev/null)"
+                if [ -n "$lease_out" ]; then
+                    neigh_out="$(printf '%s\n%s\n' "$neigh_out" "$lease_out" | awk 'NF>=3 && !seen[$2]++ {print $1, $2, $3}')"
+                fi
+            fi
+        done
     fi
 
     if [ -n "$neigh_out" ]; then
@@ -69,6 +100,7 @@ emit_clients_json() {
             [ -n "$cip" ] && [ -n "$cmac" ] || { IFS='
 '; continue; }
             chost="$(find_hostname_by_mac "$cmac")"
+            calias="$(get_client_alias "$cmac" 2>/dev/null || true)"
             cblk="false"
             cvip="false"
             is_mac_in_list "$cmac" "$BLOCKED_MACS" && cblk="true"
@@ -86,10 +118,11 @@ emit_clients_json() {
 
             [ "$first" = "0" ] && printf ','
             first=0
-            printf '{"ip":"%s","mac":"%s","hostname":"%s","state":"%s","blocked":%s,"vip":%s,"custom_limit":%s,"limit_dl":%s,"limit_ul":%s}' \
+            printf '{"ip":"%s","mac":"%s","hostname":"%s","alias":"%s","state":"%s","blocked":%s,"vip":%s,"custom_limit":%s,"limit_dl":%s,"limit_ul":%s}' \
                 "$(json_escape "$cip")" \
                 "$(json_escape "$cmac")" \
                 "$(json_escape "$chost")" \
+                "$(json_escape "$calias")" \
                 "$(json_escape "$cstate")" \
                 "$cblk" "$cvip" "$custom_lim" "$lim_dl" "$lim_ul"
             IFS='
@@ -100,7 +133,7 @@ emit_clients_json() {
     printf ']'
 }
 
-# Đếm số gói tin đã chặn & đã bóp từ iptables counters (gồm cả chuỗi HSG_DPI mới)
+# Đếm số gói tin đã chặn & đã bóp từ iptables counters
 get_filter_counters() {
     BLOCKED_PKTS=0
     THROTTLED_PKTS=0
@@ -119,13 +152,6 @@ get_filter_counters() {
         t6_1="$(ip6tables -w -t mangle -nvxL HSG_MARK_THR 2>/dev/null | awk 'NR==3 {print $1+0}')"
         BLOCKED_PKTS=$((BLOCKED_PKTS + b6_1 + b6_2 + b6_3))
         THROTTLED_PKTS=$((THROTTLED_PKTS + t6_1))
-    fi
-}
-
-wake_daemon() {
-    if [ -f "$PID_FILE" ]; then
-        read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
-        [ -n "$dpid" ] && kill -USR1 "$dpid" 2>/dev/null || true
     fi
 }
 
@@ -156,7 +182,7 @@ cmd_status() {
     fi
 
     daemon_running="false"
-    daemon_mode="low_power_poll"
+    daemon_mode="event_driven"
     [ -r "$DATA_DIR/daemon_mode" ] && read -r daemon_mode < "$DATA_DIR/daemon_mode" 2>/dev/null || true
     if [ -f "$PID_FILE" ]; then
         read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
@@ -172,7 +198,18 @@ cmd_status() {
     elif [ -r "$DNSMASQ_ERR_FILE" ]; then
         dnsmasq_err="$(head -n 1 "$DNSMASQ_ERR_FILE" 2>/dev/null || true)"
     fi
+
+    adblock_local_active="false"
+    if [ -f "$LOCAL_DNS_FLAG" ] && [ "$dnsmasq_running" = "true" ]; then
+        adblock_local_active="true"
+    fi
+
+    pmode="$(get_private_dns_mode)"
+    pdns_strict="false"
+    [ "$pmode" = "hostname" ] && pdns_strict="true"
+
     hosts_count="$(count_hosts_entries)"
+    base_adblock_count="$(count_base_adblock_entries)"
 
     get_filter_counters
 
@@ -186,16 +223,22 @@ cmd_status() {
     ifaces_json="${ifaces_json}]"
 
     clients_json="$(emit_clients_json "$cur_iface")"
+    aliases_json="$(emit_aliases_json)"
     battery_json="$(sh "$MODDIR/bin/battery.sh" stats 2>/dev/null | tr -d '\n')"
-    [ -n "$battery_json" ] || battery_json='{"capacity":0,"temp_c":0,"current_ma":0,"voltage_mv":0,"status":"Unknown","charge_ctrl_supported":false,"charge_throttle_supported":false,"charge_paused":false,"screen_sleep_active":false,"thermal_level":0}'
+    [ -n "$battery_json" ] || battery_json='{"capacity":0,"temp_c":0,"current_ma":0,"voltage_mv":0,"status":"Unknown","charge_ctrl_supported":false,"charge_throttle_supported":false,"charge_paused":false,"screen_sleep_active":false,"hotspot_cool_active":false,"hotspot_charging_shift":false,"effective_max_temp_c":38.0,"thermal_level":0}'
 
     printf '{'
-    printf '"version":"1.6.0",'
+    printf '"version":"%s",' "$HSG_VERSION"
+    printf '"brand":"H&B",'
     printf '"daemon_running":%s,' "$daemon_running"
     printf '"daemon_mode":"%s",' "$(json_escape "$daemon_mode")"
     printf '"dnsmasq_running":%s,' "$dnsmasq_running"
     printf '"dnsmasq_err":"%s",' "$(json_escape "$dnsmasq_err")"
+    printf '"adblock_local_active":%s,' "$adblock_local_active"
+    printf '"private_dns_mode":"%s",' "$(json_escape "$pmode")"
+    printf '"private_dns_strict":%s,' "$pdns_strict"
     printf '"hosts_count":%s,' "$hosts_count"
+    printf '"base_adblock_count":%s,' "$base_adblock_count"
     printf '"hotspot_active":%s,' "$hotspot_active"
     printf '"rules_active":%s,' "$rules_active"
     printf '"active_iface":"%s",' "$(json_escape "$cur_iface")"
@@ -204,8 +247,8 @@ cmd_status() {
     printf '"stats":{"tx_bytes":%s,"rx_bytes":%s,"blocked_pkts":%s,"throttled_pkts":%s,"ts":%s},' \
         "$tx_bytes" "$rx_bytes" "$BLOCKED_PKTS" "$THROTTLED_PKTS" "$(date '+%s' 2>/dev/null || echo 0)"
     printf '"battery":%s,' "$battery_json"
-    printf '"capabilities":{"tc":%s,"iptables":%s,"ip6tables":%s,"string":%s,"connbytes":%s,"hashlimit":%s,"connmark":%s,"mac":%s,"settings":%s,"dnsmasq":%s,"conntrack":%s},' \
-        "$CAP_TC" "$CAP_IPTABLES" "$CAP_IP6TABLES" "$CAP_STRING" "$CAP_CONNBYTES" "$CAP_HASHLIMIT" "$CAP_CONNMARK" "$CAP_MAC" "$CAP_SETTINGS" "$CAP_DNSMASQ" "$CAP_CONNTRACK"
+    printf '"capabilities":{"tc":%s,"iptables":%s,"ip6tables":%s,"ip6_nat":%s,"string":%s,"connbytes":%s,"hashlimit":%s,"connmark":%s,"mac":%s,"owner":%s,"settings":%s,"dnsmasq":%s,"dnsmasq_v6":%s,"conntrack":%s,"inotifyd":%s,"device_config":%s},' \
+        "$CAP_TC" "$CAP_IPTABLES" "$CAP_IP6TABLES" "$CAP_IP6_NAT" "$CAP_STRING" "$CAP_CONNBYTES" "$CAP_HASHLIMIT" "$CAP_CONNMARK" "$CAP_MAC" "$CAP_OWNER" "$CAP_SETTINGS" "$CAP_DNSMASQ" "$CAP_DNSMASQ_V6" "$CAP_CONNTRACK" "$CAP_INOTIFYD" "$CAP_DEVICE_CONFIG"
     printf '"config":{'
     printf '"ENABLED":%s,' "$ENABLED"
     printf '"HOTSPOT_IFACE":"%s",' "$(json_escape "$HOTSPOT_IFACE")"
@@ -224,7 +267,10 @@ cmd_status() {
     printf '"APP_BILIBILI":"%s",' "$APP_BILIBILI"
     printf '"CUSTOM_DOMAINS":"%s",' "$(json_escape "$CUSTOM_DOMAINS")"
     printf '"CUSTOM_DOMAINS_MODE":"%s",' "$CUSTOM_DOMAINS_MODE"
+    printf '"ADBLOCK_LOCAL_ENABLED":%s,' "$ADBLOCK_LOCAL_ENABLED"
     printf '"ADBLOCK_HOSTS_ENABLED":%s,' "$ADBLOCK_HOSTS_ENABLED"
+    printf '"ADBLOCK_CUSTOM_DOMAINS":"%s",' "$(json_escape "$ADBLOCK_CUSTOM_DOMAINS")"
+    printf '"ADBLOCK_CUSTOM_DISABLED":"%s",' "$(json_escape "$ADBLOCK_CUSTOM_DISABLED")"
     printf '"UPSTREAM_DNS":"%s",' "$(json_escape "$UPSTREAM_DNS")"
     printf '"BLOCK_IPV6_DNS":%s,' "$BLOCK_IPV6_DNS"
     printf '"BLOCK_QUIC":%s,' "$BLOCK_QUIC"
@@ -241,9 +287,9 @@ cmd_status() {
     printf '"BAT_AGGRESSIVE_DOZE":%s,' "$BAT_AGGRESSIVE_DOZE"
     printf '"BAT_CPU_POWER_CAP":%s,' "$BAT_CPU_POWER_CAP"
     printf '"BAT_DISABLE_BG_SCAN":%s,' "$BAT_DISABLE_BG_SCAN"
-    printf '"BAT_REFRESH_60HZ":%s,' "$BAT_REFRESH_60HZ"
     printf '"BAT_APP_STANDBY_RESTRICT":%s,' "$BAT_APP_STANDBY_RESTRICT"
     printf '"BAT_GMS_DOZE":%s,' "$BAT_GMS_DOZE"
+    printf '"HOTSPOT_COOL_MODE":%s,' "$HOTSPOT_COOL_MODE"
     printf '"BAT_HOTSPOT_SAVER":%s,' "$BAT_HOTSPOT_SAVER"
     printf '"BAT_ALWAYS_BATTERY_SAVER":%s,' "$BAT_ALWAYS_BATTERY_SAVER"
     printf '"BAT_SCREEN_OFF_SLEEP":%s,' "$BAT_SCREEN_OFF_SLEEP"
@@ -252,15 +298,16 @@ cmd_status() {
     printf '"BAT_THERMAL_GUARD":%s,' "$BAT_THERMAL_GUARD"
     printf '"BAT_MAX_TEMP_C":%s,' "$BAT_MAX_TEMP_C"
     printf '"BAT_THERMAL_PAUSE_CHARGE":%s,' "$BAT_THERMAL_PAUSE_CHARGE"
-    printf '"BAT_THERMAL_KEEP_CHARGING":%s,' "$BAT_THERMAL_KEEP_CHARGING"
-    printf '"BAT_THERMAL_60HZ":%s' "$BAT_THERMAL_60HZ"
+    printf '"BAT_THERMAL_KEEP_CHARGING":%s' "$BAT_THERMAL_KEEP_CHARGING"
     printf '},'
+    printf '"aliases":%s,' "$aliases_json"
     printf '"clients":%s' "$clients_json"
     printf '}\n'
 }
 
 ensure_daemon_running() {
     [ "${HSG_DRY_RUN:-0}" = "1" ] && return 0
+    touch_reload_signal
     if [ -f "$PID_FILE" ]; then
         read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
         if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
@@ -282,7 +329,7 @@ cmd_save_config_b64() {
     tmp_in="$DATA_DIR/.cfg_in.$$"
     if printf '%s' "$b64" | base64 -d > "$tmp_in" 2>/dev/null; then
         load_config
-        bat_prev="${BAT_OPT_ENABLED}:${BAT_PROFILE}:${BAT_AGGRESSIVE_DOZE}:${BAT_CPU_POWER_CAP}:${BAT_DISABLE_BG_SCAN}:${BAT_REFRESH_60HZ}:${BAT_APP_STANDBY_RESTRICT}:${BAT_GMS_DOZE}:${BAT_HOTSPOT_SAVER}:${BAT_CHARGE_LIMIT_ENABLED}:${BAT_CHARGE_LIMIT_PCT}:${BAT_THERMAL_GUARD}:${BAT_MAX_TEMP_C}:${BAT_THERMAL_PAUSE_CHARGE}:${BAT_THERMAL_60HZ}"
+        bat_prev="${BAT_OPT_ENABLED}:${BAT_PROFILE}:${BAT_AGGRESSIVE_DOZE}:${BAT_CPU_POWER_CAP}:${BAT_DISABLE_BG_SCAN}:${BAT_APP_STANDBY_RESTRICT}:${BAT_GMS_DOZE}:${HOTSPOT_COOL_MODE}:${BAT_HOTSPOT_SAVER}:${BAT_ALWAYS_BATTERY_SAVER}:${BAT_SCREEN_OFF_SLEEP}:${BAT_CHARGE_LIMIT_ENABLED}:${BAT_CHARGE_LIMIT_PCT}:${BAT_THERMAL_GUARD}:${BAT_MAX_TEMP_C}:${BAT_THERMAL_PAUSE_CHARGE}:${BAT_THERMAL_KEEP_CHARGING}"
         while IFS='=' read -r key val; do
             case "$key" in
                 ''|'#'*) continue ;;
@@ -312,7 +359,10 @@ cmd_save_config_b64() {
                         *) CUSTOM_DOMAINS_MODE="block" ;;
                     esac
                     ;;
+                ADBLOCK_LOCAL_ENABLED) ADBLOCK_LOCAL_ENABLED="$(sanitize_bool "$val")" ;;
                 ADBLOCK_HOSTS_ENABLED) ADBLOCK_HOSTS_ENABLED="$(sanitize_bool "$val")" ;;
+                ADBLOCK_CUSTOM_DOMAINS) ADBLOCK_CUSTOM_DOMAINS="$(sanitize_domains "$val")" ;;
+                ADBLOCK_CUSTOM_DISABLED) ADBLOCK_CUSTOM_DISABLED="$(sanitize_domains "$val")" ;;
                 UPSTREAM_DNS) UPSTREAM_DNS="$(sanitize_dns_list "$val")" ;;
                 BLOCK_IPV6_DNS) BLOCK_IPV6_DNS="$(sanitize_bool "$val")" ;;
                 BLOCK_QUIC) BLOCK_QUIC="$(sanitize_bool "$val")" ;;
@@ -330,10 +380,12 @@ cmd_save_config_b64() {
                 BAT_AGGRESSIVE_DOZE) BAT_AGGRESSIVE_DOZE="$(sanitize_bool "$val")" ;;
                 BAT_CPU_POWER_CAP) BAT_CPU_POWER_CAP="$(sanitize_bool "$val")" ;;
                 BAT_DISABLE_BG_SCAN) BAT_DISABLE_BG_SCAN="$(sanitize_bool "$val")" ;;
-                BAT_REFRESH_60HZ) BAT_REFRESH_60HZ="$(sanitize_bool "$val")" ;;
                 BAT_APP_STANDBY_RESTRICT) BAT_APP_STANDBY_RESTRICT="$(sanitize_bool "$val")" ;;
                 BAT_GMS_DOZE) BAT_GMS_DOZE="$(sanitize_bool "$val")" ;;
+                HOTSPOT_COOL_MODE) HOTSPOT_COOL_MODE="$(sanitize_bool "$val")" ;;
                 BAT_HOTSPOT_SAVER) BAT_HOTSPOT_SAVER="$(sanitize_bool "$val")" ;;
+                BAT_ALWAYS_BATTERY_SAVER) BAT_ALWAYS_BATTERY_SAVER="$(sanitize_bool "$val")" ;;
+                BAT_SCREEN_OFF_SLEEP) BAT_SCREEN_OFF_SLEEP="$(sanitize_bool "$val")" ;;
                 BAT_CHARGE_LIMIT_ENABLED) BAT_CHARGE_LIMIT_ENABLED="$(sanitize_bool "$val")" ;;
                 BAT_CHARGE_LIMIT_PCT)
                     BAT_CHARGE_LIMIT_PCT="$(sanitize_int "$val" 80)"
@@ -341,20 +393,16 @@ cmd_save_config_b64() {
                     if [ "$BAT_CHARGE_LIMIT_PCT" -gt 95 ]; then BAT_CHARGE_LIMIT_PCT=95; fi
                     ;;
                 BAT_THERMAL_GUARD) BAT_THERMAL_GUARD="$(sanitize_bool "$val")" ;;
-                BAT_MAX_TEMP_C)
-                    BAT_MAX_TEMP_C="$(sanitize_int "$val" 38)"
-                    if [ "$BAT_MAX_TEMP_C" -lt 35 ]; then BAT_MAX_TEMP_C=35; fi
-                    if [ "$BAT_MAX_TEMP_C" -gt 44 ]; then BAT_MAX_TEMP_C=44; fi
-                    ;;
+                BAT_MAX_TEMP_C) parse_max_temp "$val" ;;
                 BAT_THERMAL_PAUSE_CHARGE) BAT_THERMAL_PAUSE_CHARGE="$(sanitize_bool "$val")" ;;
-                BAT_THERMAL_60HZ) BAT_THERMAL_60HZ="$(sanitize_bool "$val")" ;;
+                BAT_THERMAL_KEEP_CHARGING) BAT_THERMAL_KEEP_CHARGING="$(sanitize_bool "$val")" ;;
             esac
         done < "$tmp_in"
         rm -f "$tmp_in"
         write_current_config
-        log_msg "Đã lưu cấu hình mới từ WebUI."
+        log_msg "Đã lưu cấu hình H&B mới từ WebUI."
         sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
-        bat_now="${BAT_OPT_ENABLED}:${BAT_PROFILE}:${BAT_AGGRESSIVE_DOZE}:${BAT_CPU_POWER_CAP}:${BAT_DISABLE_BG_SCAN}:${BAT_REFRESH_60HZ}:${BAT_APP_STANDBY_RESTRICT}:${BAT_GMS_DOZE}:${BAT_HOTSPOT_SAVER}:${BAT_CHARGE_LIMIT_ENABLED}:${BAT_CHARGE_LIMIT_PCT}:${BAT_THERMAL_GUARD}:${BAT_MAX_TEMP_C}:${BAT_THERMAL_PAUSE_CHARGE}:${BAT_THERMAL_60HZ}"
+        bat_now="${BAT_OPT_ENABLED}:${BAT_PROFILE}:${BAT_AGGRESSIVE_DOZE}:${BAT_CPU_POWER_CAP}:${BAT_DISABLE_BG_SCAN}:${BAT_APP_STANDBY_RESTRICT}:${BAT_GMS_DOZE}:${HOTSPOT_COOL_MODE}:${BAT_HOTSPOT_SAVER}:${BAT_ALWAYS_BATTERY_SAVER}:${BAT_SCREEN_OFF_SLEEP}:${BAT_CHARGE_LIMIT_ENABLED}:${BAT_CHARGE_LIMIT_PCT}:${BAT_THERMAL_GUARD}:${BAT_MAX_TEMP_C}:${BAT_THERMAL_PAUSE_CHARGE}:${BAT_THERMAL_KEEP_CHARGING}"
         if [ "$bat_now" != "$bat_prev" ]; then
             sh "$MODDIR/bin/battery.sh" apply >/dev/null 2>&1
         fi
@@ -425,7 +473,82 @@ cmd_client_limit() {
             ;;
     esac
     write_current_config
-    sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+    # Áp dụng tức thì vào nhánh tc HTB riêng của MAC mà không làm rớt mạng các máy khác!
+    sh "$MODDIR/bin/engine.sh" client-update "$mac" >/dev/null 2>&1
+    echo '{"ok":true}'
+}
+
+cmd_alias() {
+    sub="$1"
+    mac="$(sanitize_macs "$2" | cut -d',' -f1)"
+    [ -n "$mac" ] || { echo '{"ok":false,"error":"invalid mac"}'; exit 1; }
+    case "$sub" in
+        set)
+            b64="$3"
+            [ -n "$b64" ] || { echo '{"ok":false,"error":"empty alias"}'; exit 1; }
+            decoded="$(printf '%s' "$b64" | base64 -d 2>/dev/null || true)"
+            clean="$(sanitize_alias "$decoded")"
+            if [ -z "$clean" ]; then
+                clear_client_alias "$mac"
+                log_msg "Đã xóa tên gợi nhớ của thiết bị $mac"
+            else
+                set_client_alias "$mac" "$clean"
+                log_msg "Đã đặt tên gợi nhớ cho $mac -> $clean"
+            fi
+            touch_reload_signal
+            echo '{"ok":true}'
+            ;;
+        clear)
+            clear_client_alias "$mac"
+            log_msg "Đã xóa tên gợi nhớ của thiết bị $mac"
+            touch_reload_signal
+            echo '{"ok":true}'
+            ;;
+        *)
+            echo '{"ok":false,"error":"unknown alias action"}'
+            exit 1
+            ;;
+    esac
+}
+
+cmd_adblock_domain() {
+    sub="$1"
+    raw_dom="$2"
+    dom="$(sanitize_domains "$raw_dom" | cut -d',' -f1)"
+    [ -n "$dom" ] || { echo '{"ok":false,"error":"invalid domain"}'; exit 1; }
+    load_config
+    case "$sub" in
+        add)
+            ADBLOCK_CUSTOM_DISABLED="$(remove_csv_item "$dom" "$ADBLOCK_CUSTOM_DISABLED")"
+            ADBLOCK_CUSTOM_DOMAINS="$(add_csv_item "$dom" "$ADBLOCK_CUSTOM_DOMAINS")"
+            log_msg "AdBlock tùy biến: đã thêm & bật chặn tên miền $dom"
+            ;;
+        toggle)
+            case ",$ADBLOCK_CUSTOM_DOMAINS," in
+                *",$dom,"*)
+                    ADBLOCK_CUSTOM_DOMAINS="$(remove_csv_item "$dom" "$ADBLOCK_CUSTOM_DOMAINS")"
+                    ADBLOCK_CUSTOM_DISABLED="$(add_csv_item "$dom" "$ADBLOCK_CUSTOM_DISABLED")"
+                    log_msg "AdBlock tùy biến: tạm tắt chặn $dom"
+                    ;;
+                *)
+                    ADBLOCK_CUSTOM_DISABLED="$(remove_csv_item "$dom" "$ADBLOCK_CUSTOM_DISABLED")"
+                    ADBLOCK_CUSTOM_DOMAINS="$(add_csv_item "$dom" "$ADBLOCK_CUSTOM_DOMAINS")"
+                    log_msg "AdBlock tùy biến: đã bật lại chặn $dom"
+                    ;;
+            esac
+            ;;
+        remove)
+            ADBLOCK_CUSTOM_DOMAINS="$(remove_csv_item "$dom" "$ADBLOCK_CUSTOM_DOMAINS")"
+            ADBLOCK_CUSTOM_DISABLED="$(remove_csv_item "$dom" "$ADBLOCK_CUSTOM_DISABLED")"
+            log_msg "AdBlock tùy biến: đã xóa tên miền $dom"
+            ;;
+        *)
+            echo '{"ok":false,"error":"unknown adblock-domain action"}'
+            exit 1
+            ;;
+    esac
+    write_current_config
+    sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1
     echo '{"ok":true}'
 }
 
@@ -469,11 +592,13 @@ case "$1" in
         echo '{"ok":true}'
         ;;
     clear)
-        sh "$MODDIR/bin/engine.sh" clear >/dev/null 2>&1
+        sh "$MODDIR/bin/engine.sh" clear-all >/dev/null 2>&1
         echo '{"ok":true}'
         ;;
     client) cmd_client_action "$2" "$3" ;;
     client-limit) cmd_client_limit "$2" "$3" "$4" "$5" ;;
+    alias) cmd_alias "$2" "$3" "$4" ;;
+    adblock-domain) cmd_adblock_domain "$2" "$3" ;;
     battery-apply)
         sh "$MODDIR/bin/battery.sh" apply >/dev/null 2>&1
         ensure_daemon_running
@@ -487,7 +612,7 @@ case "$1" in
     clear-logs) cmd_clear_logs ;;
     restart-daemon) cmd_restart_daemon ;;
     *)
-        echo "Usage: $0 {status|save-config <b64>|apply|clear|client|client-limit|battery-apply|battery-restore|logs|clear-logs|restart-daemon}" >&2
+        echo "Usage: $0 {status|save-config <b64>|apply|clear|client|client-limit|alias|adblock-domain|battery-apply|battery-restore|logs|clear-logs|restart-daemon}" >&2
         exit 1
         ;;
 esac

@@ -1,4 +1,4 @@
-name: Test & Build KernelSU Module
+name: Test & Build H&B KernelSU Module
 
 on:
   push:
@@ -26,8 +26,8 @@ jobs:
       - name: Upload built module ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HotspotGuard-KSU-module
-          path: dist/HotspotGuard-KSU-*.zip
+          name: HnB-KSU-module
+          path: dist/HnB-KSU-*.zip
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -35,11 +35,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          ZIP_PATH="$(ls dist/HotspotGuard-KSU-*.zip | head -n 1)"
+          ZIP_PATH="$(ls dist/HnB-KSU-*.zip | head -n 1)"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ZIP_PATH" --clobber
           else
             gh release create "$TAG" "$ZIP_PATH" \
-              --title "Hotspot Guard ${TAG}" \
+              --title "H&B — Hotspot and Battery manager ${TAG}" \
               --generate-notes
           fi

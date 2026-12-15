@@ -1,25 +1,33 @@
 #!/system/bin/sh
-# Hotspot Guard v1.3.0 - Low-Power Common Utilities, Zero-Fork Config Parser & ColorOS-Safe Hotspot Detection
+# H&B (Hotspot and Battery manager) v2.0.0 - Ultra-Light Common Utilities, Zero-Fork Parser & ColorOS 15 Safe Helpers
 
 DATA_DIR="${HSG_DATA_DIR:-/data/adb/hotspot_guard}"
 CONFIG_FILE="$DATA_DIR/config.conf"
+ALIASES_FILE="$DATA_DIR/aliases.conf"
 LOG_FILE="$DATA_DIR/hotspot_guard.log"
 PID_FILE="$DATA_DIR/daemon.pid"
 STATE_FILE="$DATA_DIR/state.env"
+TC_CLASSES_FILE="$DATA_DIR/tc_classes.map"
+RELOAD_FLAG="$DATA_DIR/.reload"
+HOTSPOT_ACTIVE_FLAG="$DATA_DIR/.hotspot_active"
+LOCAL_DNS_FLAG="$DATA_DIR/.local_dns_active"
 OFFLOAD_BACKUP_FILE="$DATA_DIR/offload_orig.val"
 OFFLOAD_ACTIVE_FLAG="$DATA_DIR/.offload_disabled"
 DNSMASQ_PID_FILE="$DATA_DIR/dnsmasq.pid"
 DNSMASQ_CONF_FILE="$DATA_DIR/dnsmasq.conf"
 DNSMASQ_ERR_FILE="$DATA_DIR/dnsmasq.err"
+DNSMASQ_GID_FILE="$DATA_DIR/dnsmasq.gid"
 CAPS_CACHE_FILE="$DATA_DIR/caps.cache"
 HOSTS_CACHE_FILE="$DATA_DIR/hosts_count.cache"
 DNSMASQ_PORT="5354"
 HOSTS_FILE="${HSG_HOSTS_FILE:-/system/etc/hosts}"
+ADBLOCK_BASE_FILE="${MODDIR:-/data/adb/modules/hotspot_guard}/bin/adblock_base.conf"
 LOCK_DIR="$DATA_DIR/.lock"
+HSG_VERSION="2.0.0"
 
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
 
-# Bit fwmark dành riêng cho Hotspot Guard (Bit 29 = 0x20000000)
+# Bit fwmark dành riêng cho H&B (Bit 29 = 0x20000000)
 # Tránh hoàn toàn vùng bit 0..25 của Android netd (Fwmark.h)
 HSG_FWMARK="0x20000000"
 HSG_FWMARK_MASK="0x20000000"
@@ -29,6 +37,11 @@ ensure_data_dir() {
     if [ ! -f "$CONFIG_FILE" ] && [ -n "${MODDIR:-}" ] && [ -f "$MODDIR/bin/default.conf" ]; then
         cp "$MODDIR/bin/default.conf" "$CONFIG_FILE" 2>/dev/null
     fi
+}
+
+touch_reload_signal() {
+    ensure_data_dir
+    printf '%s\n' "$$" > "$RELOAD_FLAG" 2>/dev/null || : > "$RELOAD_FLAG" 2>/dev/null
 }
 
 log_msg() {
@@ -63,6 +76,139 @@ release_lock() {
     rmdir "$LOCK_DIR" 2>/dev/null || rm -rf "$LOCK_DIR" 2>/dev/null
 }
 
+# Pure-shell (0-fork) chuẩn hóa mức nhiệt độ tối đa (35.0 – 45.0°C, bước 0.5°C)
+# Đặt BAT_MAX_TEMP_T (phần mười độ C, VD: 385) và BAT_MAX_TEMP_C (chuỗi chuẩn, VD: 38.5 hoặc 38)
+parse_max_temp() {
+    _pmt_v="$1"
+    case "$_pmt_v" in *,*) _pmt_v="${_pmt_v%%,*}.${_pmt_v#*,}" ;; esac
+    _pmt_int="$_pmt_v"
+    _pmt_d1=""
+    case "$_pmt_v" in
+        *.*)
+            _pmt_int="${_pmt_v%%.*}"
+            _pmt_dec="${_pmt_v#*.}"
+            case "$_pmt_dec" in
+                '') _pmt_d1="" ;;
+                *) _pmt_d1="${_pmt_dec%"${_pmt_dec#?}"}" ;;
+            esac
+            ;;
+    esac
+
+    case "$_pmt_int" in
+        ''|*[!0-9]*)
+            BAT_MAX_TEMP_T=380
+            BAT_MAX_TEMP_C=38
+            return 0
+            ;;
+    esac
+    case "$_pmt_d1" in
+        ''|[0-9]) ;;
+        *)
+            BAT_MAX_TEMP_T=380
+            BAT_MAX_TEMP_C=38
+            return 0
+            ;;
+    esac
+
+    # Loại bỏ số 0 đứng đầu để tránh hệ bát phân trong POSIX arithmetic
+    while [ "${#_pmt_int}" -gt 1 ]; do
+        case "$_pmt_int" in
+            0*) _pmt_int="${_pmt_int#0}" ;;
+            *) break ;;
+        esac
+    done
+
+    case "$_pmt_d1" in
+        ''|0|1|2) _pmt_t=$((_pmt_int * 10)) ;;
+        3|4|5|6|7) _pmt_t=$((_pmt_int * 10 + 5)) ;;
+        8|9) _pmt_t=$(( (_pmt_int + 1) * 10 )) ;;
+        *) _pmt_t=380 ;;
+    esac
+
+    [ "$_pmt_t" -lt 350 ] && _pmt_t=350
+    [ "$_pmt_t" -gt 450 ] && _pmt_t=450
+
+    BAT_MAX_TEMP_T="$_pmt_t"
+    _pmt_w=$((_pmt_t / 10))
+    _pmt_r=$((_pmt_t % 10))
+    if [ "$_pmt_r" -eq 0 ]; then
+        BAT_MAX_TEMP_C="$_pmt_w"
+    else
+        BAT_MAX_TEMP_C="${_pmt_w}.${_pmt_r}"
+    fi
+    return 0
+}
+
+# Pure-shell (0-fork) nội suy tỷ lệ thuận 4 cấp Thermal Guard theo mức nhiệt tối đa (35–45°C)
+# $1 = target_t (350..450), $2 = is_hotspot_charging (1 = hạ ngưỡng sớm hơn 1.0°C)
+compute_thermal_thresholds() {
+    _ctt_eff="${1:-380}"
+    if [ "${2:-0}" = "1" ]; then
+        _ctt_eff=$((_ctt_eff - 10))
+    fi
+    [ "$_ctt_eff" -lt 330 ] && _ctt_eff=330
+
+    _ctt_d1_on=$(( (25 * _ctt_eff + 190) / 380 ))
+    _ctt_d1_off=$(( (32 * _ctt_eff + 190) / 380 ))
+    _ctt_d2_on=$(( (15 * _ctt_eff + 190) / 380 ))
+    _ctt_d2_off=$(( (23 * _ctt_eff + 190) / 380 ))
+    _ctt_d3_on=$(( (5 * _ctt_eff + 190) / 380 ))
+    _ctt_d3_off=$(( (13 * _ctt_eff + 190) / 380 ))
+    _ctt_d4_on=$(( (12 * _ctt_eff + 190) / 380 ))
+    _ctt_d4_off=$(( (2 * _ctt_eff + 190) / 380 ))
+
+    TH_EFF_T="$_ctt_eff"
+    TH_L1_ON=$((_ctt_eff - _ctt_d1_on))
+    TH_L1_OFF=$((_ctt_eff - _ctt_d1_off))
+    TH_L2_ON=$((_ctt_eff - _ctt_d2_on))
+    TH_L2_OFF=$((_ctt_eff - _ctt_d2_off))
+    TH_L3_ON=$((_ctt_eff - _ctt_d3_on))
+    TH_L3_OFF=$((_ctt_eff - _ctt_d3_off))
+    TH_L4_ON=$((_ctt_eff + _ctt_d4_on))
+    TH_L4_OFF=$((_ctt_eff - _ctt_d4_off))
+}
+
+# Pure-shell (0-fork) đánh giá cấp Thermal Guard kế tiếp (đặt biến TH_NEXT_LVL)
+eval_thermal_level() {
+    _etl_t="$1"
+    _etl_cur="$2"
+    TH_NEXT_LVL="$_etl_cur"
+
+    if [ "$_etl_t" -ge "$TH_L4_ON" ]; then
+        TH_NEXT_LVL=4
+    elif [ "$_etl_t" -ge "$TH_L3_ON" ]; then
+        if [ "$_etl_cur" -eq 4 ] && [ "$_etl_t" -gt "$TH_L4_OFF" ]; then
+            TH_NEXT_LVL=4
+        else
+            TH_NEXT_LVL=3
+        fi
+    elif [ "$_etl_t" -ge "$TH_L2_ON" ]; then
+        if [ "$_etl_cur" -ge 3 ] && [ "$_etl_t" -gt "$TH_L3_OFF" ]; then
+            TH_NEXT_LVL=3
+        else
+            TH_NEXT_LVL=2
+        fi
+    elif [ "$_etl_t" -ge "$TH_L1_ON" ]; then
+        if [ "$_etl_cur" -ge 2 ] && [ "$_etl_t" -gt "$TH_L2_OFF" ]; then
+            TH_NEXT_LVL=2
+        else
+            TH_NEXT_LVL=1
+        fi
+    else
+        if [ "$_etl_cur" -eq 4 ] && [ "$_etl_t" -gt "$TH_L4_OFF" ]; then
+            TH_NEXT_LVL=4
+        elif [ "$_etl_cur" -ge 3 ] && [ "$_etl_t" -gt "$TH_L3_OFF" ]; then
+            TH_NEXT_LVL=3
+        elif [ "$_etl_cur" -ge 2 ] && [ "$_etl_t" -gt "$TH_L2_OFF" ]; then
+            TH_NEXT_LVL=2
+        elif [ "$_etl_cur" -ge 1 ] && [ "$_etl_t" -gt "$TH_L1_OFF" ]; then
+            TH_NEXT_LVL=1
+        else
+            TH_NEXT_LVL=0
+        fi
+    fi
+}
+
 reset_defaults() {
     ENABLED=1
     HOTSPOT_IFACE=auto
@@ -81,7 +227,10 @@ reset_defaults() {
     APP_BILIBILI=block
     CUSTOM_DOMAINS=""
     CUSTOM_DOMAINS_MODE=block
+    ADBLOCK_LOCAL_ENABLED=1
     ADBLOCK_HOSTS_ENABLED=1
+    ADBLOCK_CUSTOM_DOMAINS=""
+    ADBLOCK_CUSTOM_DISABLED=""
     UPSTREAM_DNS="1.1.1.1,8.8.8.8"
     BLOCK_IPV6_DNS=1
     BLOCK_QUIC=1
@@ -98,22 +247,22 @@ reset_defaults() {
     BAT_AGGRESSIVE_DOZE=1
     BAT_CPU_POWER_CAP=1
     BAT_DISABLE_BG_SCAN=1
-    BAT_REFRESH_60HZ=0
     BAT_APP_STANDBY_RESTRICT=1
     BAT_GMS_DOZE=1
-    BAT_HOTSPOT_SAVER=1
+    HOTSPOT_COOL_MODE=1
+    BAT_HOTSPOT_SAVER=0
     BAT_ALWAYS_BATTERY_SAVER=0
     BAT_SCREEN_OFF_SLEEP=1
     BAT_CHARGE_LIMIT_ENABLED=0
     BAT_CHARGE_LIMIT_PCT=80
     BAT_THERMAL_GUARD=1
     BAT_MAX_TEMP_C=38
+    BAT_MAX_TEMP_T=380
     BAT_THERMAL_PAUSE_CHARGE=1
     BAT_THERMAL_KEEP_CHARGING=1
-    BAT_THERMAL_60HZ=1
 }
 
-# Pure-shell sanitizers (không fork subshell cho các kiểu cơ bản)
+# Pure-shell sanitizers
 sanitize_int() {
     case "$1" in
         ''|*[!0-9]*) printf '%s' "$2" ;;
@@ -175,6 +324,10 @@ sanitize_dns_list() {
 sanitize_domains() {
     [ -n "$1" ] || return 0
     printf '%s' "$1" | tr 'A-Z; \n\r\t' 'a-z,,,,,' | tr ',' '\n' | awk '
+        {
+            sub(/^https?:\/\//, "");
+            sub(/\/.*$/, "");
+        }
         /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/ {
             if (!seen[$0]++) {
                 if (out != "") out = out ",";
@@ -224,6 +377,69 @@ sanitize_client_limits() {
     '
 }
 
+# Làm sạch tên gợi nhớ thiết bị (hỗ trợ tiếng Việt UTF-8, loại ký tự điều khiển & |)
+sanitize_alias() {
+    [ -n "$1" ] || return 0
+    printf '%s' "$1" | tr -d '|\r\n\\"' | tr '\t' ' ' | sed 's/^[ ]*//; s/[ ]*$//; s/  */ /g' | awk '{ printf "%s", substr($0, 1, 48) }'
+}
+
+get_client_alias() {
+    target_mac="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+    [ -r "$ALIASES_FILE" ] || return 1
+    found="$(awk -F'|' -v m="$target_mac" 'tolower($1)==m && $2!="" { print $2; exit }' "$ALIASES_FILE" 2>/dev/null)"
+    if [ -n "$found" ]; then
+        printf '%s' "$found"
+        return 0
+    fi
+    return 1
+}
+
+set_client_alias() {
+    target_mac="$(sanitize_macs "$1" | cut -d',' -f1)"
+    clean_alias="$(sanitize_alias "$2")"
+    [ -n "$target_mac" ] || return 1
+    if [ -z "$clean_alias" ]; then
+        clear_client_alias "$target_mac"
+        return 0
+    fi
+    ensure_data_dir
+    tmp="${ALIASES_FILE}.tmp.$$"
+    if [ -r "$ALIASES_FILE" ]; then
+        awk -F'|' -v m="$target_mac" 'NF>=2 && tolower($1)!=m { print tolower($1) "|" $2 }' "$ALIASES_FILE" > "$tmp" 2>/dev/null
+    else
+        : > "$tmp"
+    fi
+    printf '%s|%s\n' "$target_mac" "$clean_alias" >> "$tmp"
+    mv "$tmp" "$ALIASES_FILE"
+    chmod 0644 "$ALIASES_FILE" 2>/dev/null
+    return 0
+}
+
+clear_client_alias() {
+    target_mac="$(sanitize_macs "$1" | cut -d',' -f1)"
+    [ -n "$target_mac" ] || return 1
+    [ -r "$ALIASES_FILE" ] || return 0
+    tmp="${ALIASES_FILE}.tmp.$$"
+    awk -F'|' -v m="$target_mac" 'NF>=2 && tolower($1)!=m { print tolower($1) "|" $2 }' "$ALIASES_FILE" > "$tmp" 2>/dev/null
+    mv "$tmp" "$ALIASES_FILE"
+    chmod 0644 "$ALIASES_FILE" 2>/dev/null
+    return 0
+}
+
+emit_aliases_json() {
+    printf '{'
+    first=1
+    if [ -r "$ALIASES_FILE" ]; then
+        while IFS='|' read -r amac aname; do
+            [ -n "$amac" ] && [ -n "$aname" ] || continue
+            [ "$first" = "0" ] && printf ','
+            first=0
+            printf '"%s":"%s"' "$(json_escape "$amac")" "$(json_escape "$aname")"
+        done < "$ALIASES_FILE"
+    fi
+    printf '}'
+}
+
 get_client_limit() {
     target_mac="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
     [ -n "$CLIENT_LIMITS" ] || return 1
@@ -264,7 +480,6 @@ load_config() {
         case "$key" in
             ''|'#'*) continue ;;
         esac
-        # Loại bỏ CR và khoảng trắng đầu/cuối bằng pure POSIX parameter expansion
         val="${val%"$cr"}"
         while :; do
             case "$key" in ' '*|'	'*) key="${key#?}" ;; *) break ;; esac
@@ -314,8 +529,14 @@ load_config() {
                 [ -n "$val" ] && CUSTOM_DOMAINS="$(sanitize_domains "$val")" || CUSTOM_DOMAINS="" ;;
             CUSTOM_DOMAINS_MODE)
                 case "$val" in throttle|block) CUSTOM_DOMAINS_MODE="$val" ;; *) CUSTOM_DOMAINS_MODE=block ;; esac ;;
+            ADBLOCK_LOCAL_ENABLED)
+                case "$val" in 1|true|yes|on) ADBLOCK_LOCAL_ENABLED=1 ;; *) ADBLOCK_LOCAL_ENABLED=0 ;; esac ;;
             ADBLOCK_HOSTS_ENABLED)
                 case "$val" in 1|true|yes|on) ADBLOCK_HOSTS_ENABLED=1 ;; *) ADBLOCK_HOSTS_ENABLED=0 ;; esac ;;
+            ADBLOCK_CUSTOM_DOMAINS)
+                [ -n "$val" ] && ADBLOCK_CUSTOM_DOMAINS="$(sanitize_domains "$val")" || ADBLOCK_CUSTOM_DOMAINS="" ;;
+            ADBLOCK_CUSTOM_DISABLED)
+                [ -n "$val" ] && ADBLOCK_CUSTOM_DISABLED="$(sanitize_domains "$val")" || ADBLOCK_CUSTOM_DISABLED="" ;;
             UPSTREAM_DNS)
                 UPSTREAM_DNS="$(sanitize_dns_list "$val")" ;;
             BLOCK_IPV6_DNS)
@@ -351,12 +572,12 @@ load_config() {
                 case "$val" in 1|true|yes|on) BAT_CPU_POWER_CAP=1 ;; *) BAT_CPU_POWER_CAP=0 ;; esac ;;
             BAT_DISABLE_BG_SCAN)
                 case "$val" in 1|true|yes|on) BAT_DISABLE_BG_SCAN=1 ;; *) BAT_DISABLE_BG_SCAN=0 ;; esac ;;
-            BAT_REFRESH_60HZ)
-                case "$val" in 1|true|yes|on) BAT_REFRESH_60HZ=1 ;; *) BAT_REFRESH_60HZ=0 ;; esac ;;
             BAT_APP_STANDBY_RESTRICT)
                 case "$val" in 1|true|yes|on) BAT_APP_STANDBY_RESTRICT=1 ;; *) BAT_APP_STANDBY_RESTRICT=0 ;; esac ;;
             BAT_GMS_DOZE)
                 case "$val" in 1|true|yes|on) BAT_GMS_DOZE=1 ;; *) BAT_GMS_DOZE=0 ;; esac ;;
+            HOTSPOT_COOL_MODE)
+                case "$val" in 1|true|yes|on) HOTSPOT_COOL_MODE=1 ;; *) HOTSPOT_COOL_MODE=0 ;; esac ;;
             BAT_HOTSPOT_SAVER)
                 case "$val" in 1|true|yes|on) BAT_HOTSPOT_SAVER=1 ;; *) BAT_HOTSPOT_SAVER=0 ;; esac ;;
             BAT_ALWAYS_BATTERY_SAVER)
@@ -373,16 +594,11 @@ load_config() {
             BAT_THERMAL_GUARD)
                 case "$val" in 1|true|yes|on) BAT_THERMAL_GUARD=1 ;; *) BAT_THERMAL_GUARD=0 ;; esac ;;
             BAT_MAX_TEMP_C)
-                case "$val" in ''|*[!0-9]*) BAT_MAX_TEMP_C=38 ;; *) BAT_MAX_TEMP_C="$val" ;; esac
-                if [ "$BAT_MAX_TEMP_C" -lt 35 ]; then BAT_MAX_TEMP_C=35; fi
-                if [ "$BAT_MAX_TEMP_C" -gt 44 ]; then BAT_MAX_TEMP_C=44; fi
-                ;;
+                parse_max_temp "$val" ;;
             BAT_THERMAL_PAUSE_CHARGE)
                 case "$val" in 1|true|yes|on) BAT_THERMAL_PAUSE_CHARGE=1 ;; *) BAT_THERMAL_PAUSE_CHARGE=0 ;; esac ;;
             BAT_THERMAL_KEEP_CHARGING)
                 case "$val" in 1|true|yes|on) BAT_THERMAL_KEEP_CHARGING=1 ;; *) BAT_THERMAL_KEEP_CHARGING=0 ;; esac ;;
-            BAT_THERMAL_60HZ)
-                case "$val" in 1|true|yes|on) BAT_THERMAL_60HZ=1 ;; *) BAT_THERMAL_60HZ=0 ;; esac ;;
         esac
     done < "$CONFIG_FILE"
     return 0
@@ -392,7 +608,7 @@ write_current_config() {
     ensure_data_dir
     tmp="${CONFIG_FILE}.tmp.$$"
     cat > "$tmp" <<EOF
-# Hotspot Guard Configuration
+# H&B (Hotspot and Battery manager) v2.0.0 Configuration
 ENABLED=$ENABLED
 HOTSPOT_IFACE=$HOTSPOT_IFACE
 SPEED_LIMIT_ENABLED=$SPEED_LIMIT_ENABLED
@@ -410,7 +626,10 @@ APP_SHOPEE_LIVE=$APP_SHOPEE_LIVE
 APP_BILIBILI=$APP_BILIBILI
 CUSTOM_DOMAINS=$CUSTOM_DOMAINS
 CUSTOM_DOMAINS_MODE=$CUSTOM_DOMAINS_MODE
+ADBLOCK_LOCAL_ENABLED=$ADBLOCK_LOCAL_ENABLED
 ADBLOCK_HOSTS_ENABLED=$ADBLOCK_HOSTS_ENABLED
+ADBLOCK_CUSTOM_DOMAINS=$ADBLOCK_CUSTOM_DOMAINS
+ADBLOCK_CUSTOM_DISABLED=$ADBLOCK_CUSTOM_DISABLED
 UPSTREAM_DNS=$UPSTREAM_DNS
 BLOCK_IPV6_DNS=$BLOCK_IPV6_DNS
 BLOCK_QUIC=$BLOCK_QUIC
@@ -427,9 +646,9 @@ BAT_PROFILE=$BAT_PROFILE
 BAT_AGGRESSIVE_DOZE=$BAT_AGGRESSIVE_DOZE
 BAT_CPU_POWER_CAP=$BAT_CPU_POWER_CAP
 BAT_DISABLE_BG_SCAN=$BAT_DISABLE_BG_SCAN
-BAT_REFRESH_60HZ=$BAT_REFRESH_60HZ
 BAT_APP_STANDBY_RESTRICT=$BAT_APP_STANDBY_RESTRICT
 BAT_GMS_DOZE=$BAT_GMS_DOZE
+HOTSPOT_COOL_MODE=$HOTSPOT_COOL_MODE
 BAT_HOTSPOT_SAVER=$BAT_HOTSPOT_SAVER
 BAT_ALWAYS_BATTERY_SAVER=$BAT_ALWAYS_BATTERY_SAVER
 BAT_SCREEN_OFF_SLEEP=$BAT_SCREEN_OFF_SLEEP
@@ -439,80 +658,93 @@ BAT_THERMAL_GUARD=$BAT_THERMAL_GUARD
 BAT_MAX_TEMP_C=$BAT_MAX_TEMP_C
 BAT_THERMAL_PAUSE_CHARGE=$BAT_THERMAL_PAUSE_CHARGE
 BAT_THERMAL_KEEP_CHARGING=$BAT_THERMAL_KEEP_CHARGING
-BAT_THERMAL_60HZ=$BAT_THERMAL_60HZ
 EOF
     mv "$tmp" "$CONFIG_FILE"
     chmod 0644 "$CONFIG_FILE" 2>/dev/null
+    touch_reload_signal
 }
 
 save_config_kv() {
-    k="$1"
-    v="$2"
+    _sk="$1"
+    _sv="$2"
     load_config
-    case "$k" in
-        ENABLED) ENABLED="$(sanitize_bool "$v")" ;;
-        HOTSPOT_IFACE) HOTSPOT_IFACE="$(sanitize_iface "$v")" ;;
-        SPEED_LIMIT_ENABLED) SPEED_LIMIT_ENABLED="$(sanitize_bool "$v")" ;;
-        SPEED_LIMIT_SCOPE) SPEED_LIMIT_SCOPE="$(sanitize_scope "$v")" ;;
-        DOWNLOAD_KBPS) DOWNLOAD_KBPS="$(sanitize_int "$v" 5000)" ;;
-        UPLOAD_KBPS) UPLOAD_KBPS="$(sanitize_int "$v" 2000)" ;;
-        THROTTLE_KBPS) THROTTLE_KBPS="$(sanitize_int "$v" 300)" ;;
-        APP_TIKTOK) APP_TIKTOK="$(sanitize_mode "$v")" ;;
-        APP_YOUTUBE) APP_YOUTUBE="$(sanitize_mode "$v")" ;;
-        APP_FACEBOOK) APP_FACEBOOK="$(sanitize_mode "$v")" ;;
-        APP_INSTAGRAM) APP_INSTAGRAM="$(sanitize_mode "$v")" ;;
-        APP_NETFLIX) APP_NETFLIX="$(sanitize_mode "$v")" ;;
-        APP_TWITCH) APP_TWITCH="$(sanitize_mode "$v")" ;;
-        APP_SHOPEE_LIVE) APP_SHOPEE_LIVE="$(sanitize_mode "$v")" ;;
-        APP_BILIBILI) APP_BILIBILI="$(sanitize_mode "$v")" ;;
-        CUSTOM_DOMAINS) CUSTOM_DOMAINS="$(sanitize_domains "$v")" ;;
+    case "$_sk" in
+        ENABLED) ENABLED="$(sanitize_bool "$_sv")" ;;
+        HOTSPOT_IFACE) HOTSPOT_IFACE="$(sanitize_iface "$_sv")" ;;
+        SPEED_LIMIT_ENABLED) SPEED_LIMIT_ENABLED="$(sanitize_bool "$_sv")" ;;
+        SPEED_LIMIT_SCOPE) SPEED_LIMIT_SCOPE="$(sanitize_scope "$_sv")" ;;
+        DOWNLOAD_KBPS) DOWNLOAD_KBPS="$(sanitize_int "$_sv" 5000)" ;;
+        UPLOAD_KBPS) UPLOAD_KBPS="$(sanitize_int "$_sv" 2000)" ;;
+        THROTTLE_KBPS) THROTTLE_KBPS="$(sanitize_int "$_sv" 300)" ;;
+        APP_TIKTOK) APP_TIKTOK="$(sanitize_mode "$_sv")" ;;
+        APP_YOUTUBE) APP_YOUTUBE="$(sanitize_mode "$_sv")" ;;
+        APP_FACEBOOK) APP_FACEBOOK="$(sanitize_mode "$_sv")" ;;
+        APP_INSTAGRAM) APP_INSTAGRAM="$(sanitize_mode "$_sv")" ;;
+        APP_NETFLIX) APP_NETFLIX="$(sanitize_mode "$_sv")" ;;
+        APP_TWITCH) APP_TWITCH="$(sanitize_mode "$_sv")" ;;
+        APP_SHOPEE_LIVE) APP_SHOPEE_LIVE="$(sanitize_mode "$_sv")" ;;
+        APP_BILIBILI) APP_BILIBILI="$(sanitize_mode "$_sv")" ;;
+        CUSTOM_DOMAINS) CUSTOM_DOMAINS="$(sanitize_domains "$_sv")" ;;
         CUSTOM_DOMAINS_MODE)
-            case "$v" in
-                throttle|block) CUSTOM_DOMAINS_MODE="$v" ;;
+            case "$_sv" in
+                throttle|block) CUSTOM_DOMAINS_MODE="$_sv" ;;
                 *) CUSTOM_DOMAINS_MODE="block" ;;
             esac
             ;;
-        ADBLOCK_HOSTS_ENABLED) ADBLOCK_HOSTS_ENABLED="$(sanitize_bool "$v")" ;;
-        UPSTREAM_DNS) UPSTREAM_DNS="$(sanitize_dns_list "$v")" ;;
-        BLOCK_IPV6_DNS) BLOCK_IPV6_DNS="$(sanitize_bool "$v")" ;;
-        BLOCK_QUIC) BLOCK_QUIC="$(sanitize_bool "$v")" ;;
-        BLOCK_DOT) BLOCK_DOT="$(sanitize_bool "$v")" ;;
-        FILTER_IPV6) FILTER_IPV6="$(sanitize_bool "$v")" ;;
-        DISABLE_TETHER_OFFLOAD) DISABLE_TETHER_OFFLOAD="$(sanitize_bool "$v")" ;;
-        BLOCK_LOCAL_APPS) BLOCK_LOCAL_APPS="$(sanitize_bool "$v")" ;;
-        BLOCKED_MACS) BLOCKED_MACS="$(sanitize_macs "$v")" ;;
-        WHITELIST_MACS) WHITELIST_MACS="$(sanitize_macs "$v")" ;;
-        CLIENT_LIMITS) CLIENT_LIMITS="$(sanitize_client_limits "$v")" ;;
-        POLL_INTERVAL) POLL_INTERVAL="$(sanitize_int "$v" 10)" ;;
-        BAT_OPT_ENABLED) BAT_OPT_ENABLED="$(sanitize_bool "$v")" ;;
+        ADBLOCK_LOCAL_ENABLED) ADBLOCK_LOCAL_ENABLED="$(sanitize_bool "$_sv")" ;;
+        ADBLOCK_HOSTS_ENABLED) ADBLOCK_HOSTS_ENABLED="$(sanitize_bool "$_sv")" ;;
+        ADBLOCK_CUSTOM_DOMAINS) ADBLOCK_CUSTOM_DOMAINS="$(sanitize_domains "$_sv")" ;;
+        ADBLOCK_CUSTOM_DISABLED) ADBLOCK_CUSTOM_DISABLED="$(sanitize_domains "$_sv")" ;;
+        UPSTREAM_DNS) UPSTREAM_DNS="$(sanitize_dns_list "$_sv")" ;;
+        BLOCK_IPV6_DNS) BLOCK_IPV6_DNS="$(sanitize_bool "$_sv")" ;;
+        BLOCK_QUIC) BLOCK_QUIC="$(sanitize_bool "$_sv")" ;;
+        BLOCK_DOT) BLOCK_DOT="$(sanitize_bool "$_sv")" ;;
+        FILTER_IPV6) FILTER_IPV6="$(sanitize_bool "$_sv")" ;;
+        DISABLE_TETHER_OFFLOAD) DISABLE_TETHER_OFFLOAD="$(sanitize_bool "$_sv")" ;;
+        BLOCK_LOCAL_APPS) BLOCK_LOCAL_APPS="$(sanitize_bool "$_sv")" ;;
+        BLOCKED_MACS) BLOCKED_MACS="$(sanitize_macs "$_sv")" ;;
+        WHITELIST_MACS) WHITELIST_MACS="$(sanitize_macs "$_sv")" ;;
+        CLIENT_LIMITS) CLIENT_LIMITS="$(sanitize_client_limits "$_sv")" ;;
+        POLL_INTERVAL) POLL_INTERVAL="$(sanitize_int "$_sv" 10)" ;;
+        BAT_OPT_ENABLED) BAT_OPT_ENABLED="$(sanitize_bool "$_sv")" ;;
         BAT_PROFILE)
-            case "$v" in balanced|extreme) BAT_PROFILE="$v" ;; *) BAT_PROFILE="extreme" ;; esac ;;
-        BAT_AGGRESSIVE_DOZE) BAT_AGGRESSIVE_DOZE="$(sanitize_bool "$v")" ;;
-        BAT_CPU_POWER_CAP) BAT_CPU_POWER_CAP="$(sanitize_bool "$v")" ;;
-        BAT_DISABLE_BG_SCAN) BAT_DISABLE_BG_SCAN="$(sanitize_bool "$v")" ;;
-        BAT_REFRESH_60HZ) BAT_REFRESH_60HZ="$(sanitize_bool "$v")" ;;
-        BAT_APP_STANDBY_RESTRICT) BAT_APP_STANDBY_RESTRICT="$(sanitize_bool "$v")" ;;
-        BAT_GMS_DOZE) BAT_GMS_DOZE="$(sanitize_bool "$v")" ;;
-        BAT_HOTSPOT_SAVER) BAT_HOTSPOT_SAVER="$(sanitize_bool "$v")" ;;
-        BAT_ALWAYS_BATTERY_SAVER) BAT_ALWAYS_BATTERY_SAVER="$(sanitize_bool "$v")" ;;
-        BAT_SCREEN_OFF_SLEEP) BAT_SCREEN_OFF_SLEEP="$(sanitize_bool "$v")" ;;
-        BAT_CHARGE_LIMIT_ENABLED) BAT_CHARGE_LIMIT_ENABLED="$(sanitize_bool "$v")" ;;
+            case "$_sv" in balanced|extreme) BAT_PROFILE="$_sv" ;; *) BAT_PROFILE="extreme" ;; esac ;;
+        BAT_AGGRESSIVE_DOZE) BAT_AGGRESSIVE_DOZE="$(sanitize_bool "$_sv")" ;;
+        BAT_CPU_POWER_CAP) BAT_CPU_POWER_CAP="$(sanitize_bool "$_sv")" ;;
+        BAT_DISABLE_BG_SCAN) BAT_DISABLE_BG_SCAN="$(sanitize_bool "$_sv")" ;;
+        BAT_APP_STANDBY_RESTRICT) BAT_APP_STANDBY_RESTRICT="$(sanitize_bool "$_sv")" ;;
+        BAT_GMS_DOZE) BAT_GMS_DOZE="$(sanitize_bool "$_sv")" ;;
+        HOTSPOT_COOL_MODE) HOTSPOT_COOL_MODE="$(sanitize_bool "$_sv")" ;;
+        BAT_HOTSPOT_SAVER) BAT_HOTSPOT_SAVER="$(sanitize_bool "$_sv")" ;;
+        BAT_ALWAYS_BATTERY_SAVER) BAT_ALWAYS_BATTERY_SAVER="$(sanitize_bool "$_sv")" ;;
+        BAT_SCREEN_OFF_SLEEP) BAT_SCREEN_OFF_SLEEP="$(sanitize_bool "$_sv")" ;;
+        BAT_CHARGE_LIMIT_ENABLED) BAT_CHARGE_LIMIT_ENABLED="$(sanitize_bool "$_sv")" ;;
         BAT_CHARGE_LIMIT_PCT)
-            BAT_CHARGE_LIMIT_PCT="$(sanitize_int "$v" 80)"
+            BAT_CHARGE_LIMIT_PCT="$(sanitize_int "$_sv" 80)"
             if [ "$BAT_CHARGE_LIMIT_PCT" -lt 60 ]; then BAT_CHARGE_LIMIT_PCT=60; fi
             if [ "$BAT_CHARGE_LIMIT_PCT" -gt 95 ]; then BAT_CHARGE_LIMIT_PCT=95; fi
             ;;
-        BAT_THERMAL_GUARD) BAT_THERMAL_GUARD="$(sanitize_bool "$v")" ;;
+        BAT_THERMAL_GUARD) BAT_THERMAL_GUARD="$(sanitize_bool "$_sv")" ;;
         BAT_MAX_TEMP_C)
-            BAT_MAX_TEMP_C="$(sanitize_int "$v" 38)"
-            if [ "$BAT_MAX_TEMP_C" -lt 35 ]; then BAT_MAX_TEMP_C=35; fi
-            if [ "$BAT_MAX_TEMP_C" -gt 44 ]; then BAT_MAX_TEMP_C=44; fi
-            ;;
-        BAT_THERMAL_PAUSE_CHARGE) BAT_THERMAL_PAUSE_CHARGE="$(sanitize_bool "$v")" ;;
-        BAT_THERMAL_KEEP_CHARGING) BAT_THERMAL_KEEP_CHARGING="$(sanitize_bool "$v")" ;;
-        BAT_THERMAL_60HZ) BAT_THERMAL_60HZ="$(sanitize_bool "$v")" ;;
+            parse_max_temp "$_sv" ;;
+        BAT_THERMAL_PAUSE_CHARGE) BAT_THERMAL_PAUSE_CHARGE="$(sanitize_bool "$_sv")" ;;
+        BAT_THERMAL_KEEP_CHARGING) BAT_THERMAL_KEEP_CHARGING="$(sanitize_bool "$_sv")" ;;
     esac
     write_current_config
+}
+
+get_private_dns_mode() {
+    if [ -n "${HSG_MOCK_PRIVATE_DNS:-}" ]; then
+        printf '%s' "$HSG_MOCK_PRIVATE_DNS"
+        return 0
+    fi
+    if command -v settings >/dev/null 2>&1; then
+        pmode="$(settings get global private_dns_mode 2>/dev/null || true)"
+        case "$pmode" in
+            hostname|opportunistic|off) printf '%s' "$pmode"; return 0 ;;
+        esac
+    fi
+    printf 'opportunistic'
 }
 
 find_dnsmasq_bin() {
@@ -520,10 +752,26 @@ find_dnsmasq_bin() {
         printf '%s' "$HSG_DNSMASQ_BIN"
         return 0
     fi
-    for p in "$(command -v dnsmasq 2>/dev/null || true)" /system/bin/dnsmasq /apex/com.android.tethering/bin/dnsmasq /vendor/bin/dnsmasq; do
+    for p in "${MODDIR:-}/bin/dnsmasq" "$DATA_DIR/dnsmasq" "$(command -v dnsmasq 2>/dev/null || true)" /system/bin/dnsmasq /apex/com.android.tethering/bin/dnsmasq /vendor/bin/dnsmasq; do
         if [ -n "$p" ] && [ -x "$p" ]; then
             printf '%s' "$p"
             return 0
+        fi
+    done
+    return 1
+}
+
+find_inotifyd_cmd() {
+    if command -v inotifyd >/dev/null 2>&1; then
+        printf 'inotifyd'
+        return 0
+    fi
+    for bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox "$(command -v busybox 2>/dev/null || true)"; do
+        if [ -n "$bb" ] && [ -x "$bb" ]; then
+            if "$bb" inotifyd --help >/dev/null 2>&1; then
+                printf '%s inotifyd' "$bb"
+                return 0
+            fi
         fi
     done
     return 1
@@ -533,6 +781,14 @@ is_dnsmasq_running() {
     [ -f "$DNSMASQ_PID_FILE" ] || return 1
     read -r dpid < "$DNSMASQ_PID_FILE" 2>/dev/null || return 1
     [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null
+}
+
+# Đếm số tên miền trong danh sách chặn quảng cáo tích hợp sẵn
+count_base_adblock_entries() {
+    bf="$ADBLOCK_BASE_FILE"
+    [ -r "$bf" ] || { printf '0'; return 0; }
+    cnt="$(awk '$1 == "0.0.0.0" && $2 != "" { c++ } END { print c + 0 }' "$bf" 2>/dev/null)"
+    printf '%s' "${cnt:-0}"
 }
 
 # Đếm số tên miền chặn quảng cáo trong /system/etc/hosts (có cache theo kích thước/mtime)
@@ -566,7 +822,7 @@ update_module_prop_status() {
 
     mode_tag="$1"
     iface_tag="${2:-}"
-    base_desc="Giới hạn tốc độ mạng (tổng/từng thiết bị), chặn/bóp TikTok/YouTube và mở rộng chặn quảng cáo (/system/etc/hosts) cho Wi-Fi Hotspot."
+    base_desc="H&B v${HSG_VERSION}: Tối ưu pin 24/7 (<${BAT_MAX_TEMP_C}°C, giữ 120Hz/LTPO ColorOS 15), Chặn QC 24/7 & quản lý tốc độ từng máy Hotspot."
 
     case "$mode_tag" in
         active)
@@ -582,11 +838,16 @@ update_module_prop_status() {
                 fi
                 extra="${extra} • DL:${dl_str}"
             fi
-            [ "$ADBLOCK_HOSTS_ENABLED" = "1" ] && extra="${extra} • AdBlock"
+            [ "$HOTSPOT_COOL_MODE" = "1" ] && extra="${extra} • Cool"
+            is_dnsmasq_running && extra="${extra} • AdBlock"
             prefix="[ACTIVE 🚀 • ${extra}]"
             ;;
         ready)
-            prefix="[READY ⏳ • Ngủ sâu 0% CPU]"
+            if [ "$ADBLOCK_LOCAL_ENABLED" = "1" ] && is_dnsmasq_running; then
+                prefix="[READY ⏳ • AdBlock 24/7 • <${BAT_MAX_TEMP_C}°C]"
+            else
+                prefix="[READY ⏳ • Ngủ sâu 0% CPU • <${BAT_MAX_TEMP_C}°C]"
+            fi
             ;;
         *)
             prefix="[INACTIVE 💤]"
@@ -710,7 +971,6 @@ is_sysfs_iface_up() {
     fi
     if [ -r "/sys/class/net/$dev/flags" ]; then
         read -r fl < "/sys/class/net/$dev/flags" 2>/dev/null || fl="0x0"
-        # Bit 0 (0x1) = IFF_UP
         if [ $((fl & 1)) -eq 1 ] 2>/dev/null; then
             return 0
         fi
@@ -721,7 +981,6 @@ is_sysfs_iface_up() {
 # Loại trừ chắc chắn các giao diện Wi-Fi Client (như Dual-WiFi wlan1 trên OPPO ColorOS / OnePlus!)
 is_wifi_client_sta() {
     dev="$1"
-    # 1. Nếu có lệnh iw: kiểm tra thẳng type managed (client) vs AP (hotspot)
     if command -v iw >/dev/null 2>&1; then
         iw_info="$(iw dev "$dev" info 2>/dev/null || true)"
         case "$iw_info" in
@@ -729,7 +988,6 @@ is_wifi_client_sta() {
             *"type AP"*) return 1 ;;
         esac
     fi
-    # 2. Mọi Wi-Fi Client (kể cả ColorOS Dual-WiFi wlan1) đều có tuyến "default via ... dev <dev>"
     if command -v ip >/dev/null 2>&1; then
         if ip -4 route show table all dev "$dev" 2>/dev/null | grep -q "^default "; then
             return 0
@@ -738,26 +996,22 @@ is_wifi_client_sta() {
     return 1
 }
 
-# Xác nhận giao diện thực sự đang ở chế độ Hotspot / Tethering (tránh nhận nhầm wlan1 trên OPPO Find X6 Pro)
+# Xác nhận giao diện thực sự đang ở chế độ Hotspot / Tethering
 is_confirmed_tether_iface() {
     dev="$1"
-    # Từ chối ngay nếu là Wi-Fi Client STA (Dual-WiFi)
     if is_wifi_client_sta "$dev"; then
         return 1
     fi
-    # Nếu iw xác nhận type AP -> chắc chắn 100% là Hotspot
     if command -v iw >/dev/null 2>&1; then
         if iw dev "$dev" info 2>/dev/null | grep -q "type AP"; then
             return 0
         fi
     fi
-    # Kiểm tra ip rule của Android netd (tether forwarding luôn tạo rule "iif <dev> lookup ...")
     if command -v ip >/dev/null 2>&1; then
         if ip -4 rule show 2>/dev/null | grep -q "iif ${dev} "; then
             return 0
         fi
     fi
-    # Các giao diện chuyên dụng chỉ dùng cho SoftAP / USB tether (không bao giờ dùng cho Dual-WiFi STA)
     case "$dev" in
         ap[0-9]*|swlan[0-9]*|softap[0-9]*|rndis[0-9]*|ncm[0-9]*)
             if ip -4 -o addr show dev "$dev" up 2>/dev/null | grep -q "inet "; then
@@ -778,7 +1032,6 @@ detect_hotspot_iface() {
         return 1
     fi
 
-    # Bước 1 (0-fork): Tìm các giao diện ứng viên đang UP qua /sys/class/net
     up_cands=""
     for cand in ap0 ap1 swlan0 swlan1 softap0 wlan1 wlan2 wlan3 rndis0 ncm0; do
         if is_sysfs_iface_up "$cand"; then
@@ -786,7 +1039,6 @@ detect_hotspot_iface() {
         fi
     done
 
-    # Nếu không có ứng viên nào đang UP -> kiểm tra nhanh trường hợp máy cũ phát trên wlan0 (chỉ khi wlan0 không có default route)
     if [ -z "$up_cands" ]; then
         if is_sysfs_iface_up "wlan0" && ! is_wifi_client_sta "wlan0"; then
             if ip -4 -o addr show dev wlan0 up 2>/dev/null | grep -qE "inet (192\.168\.43\.|192\.168\.137\.)"; then
@@ -797,7 +1049,6 @@ detect_hotspot_iface() {
         return 1
     fi
 
-    # Bước 2: Ưu tiên kiểm tra chain tetherctrl_FORWARD (chỉ gọi khi thực sự có ứng viên đang UP!)
     if command -v iptables >/dev/null 2>&1; then
         tether_if="$(iptables -w -S tetherctrl_FORWARD 2>/dev/null | awk '
             /-i (ap|swlan|softap|wlan[0-9]|rndis|ncm)/ {
@@ -815,7 +1066,6 @@ detect_hotspot_iface() {
         fi
     fi
 
-    # Bước 3: Xác minh từng ứng viên đang UP (loại trừ hoàn toàn Dual-WiFi STA như wlan1 trên OPPO ColorOS)
     for cand in $up_cands; do
         if is_confirmed_tether_iface "$cand"; then
             printf '%s' "$cand"
@@ -836,16 +1086,17 @@ list_candidate_ifaces() {
     done
 }
 
-# Kiểm tra tính năng kernel (có cache theo boot_id -> chỉ chạy 1 lần duy nhất mỗi lần khởi động máy!)
+# Kiểm tra tính năng kernel (cache theo boot_id + phiên bản v2 -> chỉ chạy 1 lần mỗi lần boot)
 check_capabilities() {
     boot_id="noboot"
     [ -r /proc/sys/kernel/random/boot_id ] && read -r boot_id < /proc/sys/kernel/random/boot_id 2>/dev/null || true
 
     if [ "${HSG_NO_CAPS_CACHE:-0}" != "1" ] && [ -r "$CAPS_CACHE_FILE" ]; then
         cached_bid=""
+        cached_ver=""
         # shellcheck disable=SC1090
         . "$CAPS_CACHE_FILE" 2>/dev/null || true
-        if [ "$cached_bid" = "$boot_id" ] && [ -n "${CAP_CONNBYTES:-}" ]; then
+        if [ "$cached_bid" = "$boot_id" ] && [ "$cached_ver" = "$HSG_VERSION" ] && [ -n "${CAP_DNSMASQ_V6:-}" ]; then
             return 0
         fi
     fi
@@ -853,6 +1104,7 @@ check_capabilities() {
     CAP_TC=0
     CAP_IPTABLES=0
     CAP_IP6TABLES=0
+    CAP_IP6_NAT=0
     CAP_STRING=0
     CAP_STRING_ICASE=0
     CAP_CONNBYTES=0
@@ -860,18 +1112,37 @@ check_capabilities() {
     CAP_HASHLIMIT=0
     CAP_CONNMARK=0
     CAP_MAC=0
+    CAP_OWNER=0
     CAP_SETTINGS=0
     CAP_DNSMASQ=0
+    CAP_DNSMASQ_V6=0
     CAP_CONNTRACK=0
     CAP_IP_MONITOR=0
+    CAP_INOTIFYD=0
+    CAP_DEVICE_CONFIG=0
 
     command -v tc >/dev/null 2>&1 && CAP_TC=1
     command -v iptables >/dev/null 2>&1 && CAP_IPTABLES=1
     command -v ip6tables >/dev/null 2>&1 && CAP_IP6TABLES=1
     command -v settings >/dev/null 2>&1 && CAP_SETTINGS=1
     command -v conntrack >/dev/null 2>&1 && CAP_CONNTRACK=1
-    find_dnsmasq_bin >/dev/null 2>&1 && CAP_DNSMASQ=1
+    find_inotifyd_cmd >/dev/null 2>&1 && CAP_INOTIFYD=1
     ip monitor help >/dev/null 2>&1 && CAP_IP_MONITOR=1
+
+    if command -v cmd >/dev/null 2>&1; then
+        cmd device_config help >/dev/null 2>&1 && CAP_DEVICE_CONFIG=1
+    fi
+
+    dbin="$(find_dnsmasq_bin 2>/dev/null || true)"
+    if [ -n "$dbin" ]; then
+        CAP_DNSMASQ=1
+        dver="$("$dbin" --version 2>/dev/null || true)"
+        case "$dver" in
+            *no-IPv6*) CAP_DNSMASQ_V6=0 ;;
+            *IPv6*) CAP_DNSMASQ_V6=1 ;;
+            *) CAP_DNSMASQ_V6=0 ;;
+        esac
+    fi
 
     if [ "$CAP_IPTABLES" = "1" ]; then
         iptables -m string --help >/dev/null 2>&1 && CAP_STRING=1
@@ -881,15 +1152,22 @@ check_capabilities() {
         iptables -m hashlimit --help >/dev/null 2>&1 && CAP_HASHLIMIT=1
         iptables -m connmark --help >/dev/null 2>&1 && CAP_CONNMARK=1
         iptables -m mac --help >/dev/null 2>&1 && CAP_MAC=1
+        iptables -m owner --help >/dev/null 2>&1 && CAP_OWNER=1
+    fi
+
+    if [ "$CAP_IP6TABLES" = "1" ]; then
+        ip6tables -w -t nat -S OUTPUT >/dev/null 2>&1 && CAP_IP6_NAT=1
     fi
 
     if [ "${HSG_NO_CAPS_CACHE:-0}" != "1" ]; then
         ensure_data_dir
         cat > "$CAPS_CACHE_FILE" <<EOF
 cached_bid="$boot_id"
+cached_ver="$HSG_VERSION"
 CAP_TC=$CAP_TC
 CAP_IPTABLES=$CAP_IPTABLES
 CAP_IP6TABLES=$CAP_IP6TABLES
+CAP_IP6_NAT=$CAP_IP6_NAT
 CAP_STRING=$CAP_STRING
 CAP_STRING_ICASE=$CAP_STRING_ICASE
 CAP_CONNBYTES=$CAP_CONNBYTES
@@ -897,10 +1175,14 @@ CAP_LENGTH=$CAP_LENGTH
 CAP_HASHLIMIT=$CAP_HASHLIMIT
 CAP_CONNMARK=$CAP_CONNMARK
 CAP_MAC=$CAP_MAC
+CAP_OWNER=$CAP_OWNER
 CAP_SETTINGS=$CAP_SETTINGS
 CAP_DNSMASQ=$CAP_DNSMASQ
+CAP_DNSMASQ_V6=$CAP_DNSMASQ_V6
 CAP_CONNTRACK=$CAP_CONNTRACK
 CAP_IP_MONITOR=$CAP_IP_MONITOR
+CAP_INOTIFYD=$CAP_INOTIFYD
+CAP_DEVICE_CONFIG=$CAP_DEVICE_CONFIG
 EOF
     fi
 }

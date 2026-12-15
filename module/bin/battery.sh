@@ -1,13 +1,10 @@
 #!/system/bin/sh
-# Hotspot Guard v1.6.0 - 24/7 Extreme Battery & 4-Stage Continuous Cool-Charge Thermal Guard (<38°C)
-# Tối ưu thực tế 24/7 (kể cả khi KHÔNG phát Hotspot) cho OPPO Find X6 Pro (Snapdragon 8 Gen 2 / oplus_chg) & pin chai ~78%:
-# - Thermal Guard 4 cấp thông minh (mặc định Sạc Duy Trì Siêu Mát — chạm 38°C VẪN SẠC LIÊN TỤC):
-#     * Cấp 0 (Mát <= 34.8°C): sạc bình thường, GPU 80% (extreme) / 100% (balanced)
-#     * Cấp 1 (Chặn nóng sớm >= 35.5°C): giảm dòng sạc nhẹ (cool_down=2 / ~2A), CPU uclamp 52% / Big 68%, GPU 75%
-#     * Cấp 2 (Hạ nhiệt mạnh >= 36.5°C): sạc chậm mát (cool_down=4 / ~1.2A), CPU uclamp 44% / Big 58%, GPU 60%
-#     * Cấp 3 (Sát 38°C >= 37.5°C — VẪN SẠC!): sạc duy trì siêu mát (cool_down=6 / ~500-600mA), CPU uclamp 34% / Big 48%, GPU 48%, tạm 60Hz
-#     * Cấp 4 (Khẩn cấp >= 39.2°C): chỉ tạm ngắt sạc nếu nhiệt vẫn vượt quá ngưỡng an toàn -> tự sạc duy trì lại ở 37.8°C
-# - Tiết kiệm pin cực hạn 24/7: App Freezer, Aggressive Doze 30s, Screen-Off Ultra Sleep, Always Battery Saver, Standby Restricted, GMS Doze
+# H&B (Hotspot and Battery manager) v2.0.0 - 24/7 Extreme Battery, Hotspot Cool Mode & 4-Stage Thermal Guard (35–45°C)
+# Tối ưu ổn định cho ColorOS 15.0.0.861 (Android 15 / Snapdragon 8 Gen 2 / oplus_chg) & pin chai ~78%:
+# - KHÔNG khóa tần số quét 60Hz (giữ nguyên 120Hz/LTPO thích ứng mượt mà 100%)
+# - Thermal Guard 4 cấp nội suy tỷ lệ thuận theo mức nhiệt tối đa người dùng chọn (35°C – 45°C, bước 0.5°C)
+# - Hotspot Cool Mode: tự hạ nhẹ trần Big/Prime, hạn chế đồng bộ nền & hạ ngưỡng Thermal Guard sớm hơn 1.0°C khi vừa phát Wi-Fi vừa sạc
+# - Tương thích Android 15 Doze (cmd device_config device_idle), KHÔNG force-idle gây trễ thông báo
 # - Không placebo, không chmod 444, khôi phục 100% thiết lập gốc khi tắt/gỡ
 
 MODDIR="${0%/*}/.."
@@ -17,11 +14,13 @@ DRY_RUN="${HSG_DRY_RUN:-0}"
 BAT_BACKUP_DIR="$DATA_DIR/bat_backup"
 BAT_APPLIED_FLAG="$DATA_DIR/.bat_applied"
 BAT_HOTSPOT_FLAG="$DATA_DIR/.bat_hotspot_applied"
+BAT_HS_COOL_FLAG="$DATA_DIR/.hotspot_cool_active"
+BAT_HS_COOL_STANDBY_FLAG="$DATA_DIR/.hotspot_cool_standby"
 BAT_CHARGE_PAUSED_FLAG="$DATA_DIR/.bat_charge_paused"
 BAT_THERMAL_STATE_FILE="$DATA_DIR/thermal_level"
 BAT_THERMAL_CHG_PAUSED="$DATA_DIR/.thermal_chg_paused"
-BAT_THERMAL_60HZ_FLAG="$DATA_DIR/.thermal_60hz"
 BAT_SCREEN_SLEEP_FLAG="$DATA_DIR/.screen_sleep"
+V2_MIGRATED_FLAG="$DATA_DIR/.v2_migrated"
 GPU_MAX_BACKUP_FILE="$DATA_DIR/.gpu_max_orig"
 CHG_CURR_BACKUP_FILE="$DATA_DIR/.chg_curr_orig"
 USB_CURR_BACKUP_FILE="$DATA_DIR/.usb_curr_orig"
@@ -64,6 +63,36 @@ restore_setting() {
     rm -f "$bf" 2>/dev/null
 }
 
+backup_devcfg() {
+    ns="$1"
+    key="$2"
+    [ "$DRY_RUN" = "1" ] && return 0
+    command -v cmd >/dev/null 2>&1 || return 0
+    mkdir -p "$BAT_BACKUP_DIR" 2>/dev/null
+    bf="$BAT_BACKUP_DIR/devcfg_${ns}_${key}.orig"
+    if [ ! -f "$bf" ]; then
+        orig="$(cmd device_config get "$ns" "$key" 2>/dev/null)"
+        [ -z "$orig" ] && orig="null"
+        printf '%s' "$orig" > "$bf" 2>/dev/null
+    fi
+}
+
+restore_devcfg() {
+    ns="$1"
+    key="$2"
+    [ "$DRY_RUN" = "1" ] && { run_cmd cmd device_config delete "$ns" "$key"; return 0; }
+    command -v cmd >/dev/null 2>&1 || return 0
+    bf="$BAT_BACKUP_DIR/devcfg_${ns}_${key}.orig"
+    [ -f "$bf" ] || return 0
+    orig="$(cat "$bf" 2>/dev/null)"
+    if [ "$orig" = "null" ] || [ -z "$orig" ]; then
+        cmd device_config delete "$ns" "$key" >/dev/null 2>&1
+    else
+        cmd device_config put "$ns" "$key" "$orig" >/dev/null 2>&1
+    fi
+    rm -f "$bf" 2>/dev/null
+}
+
 write_sysfs() {
     path="$1"
     val="$2"
@@ -73,6 +102,57 @@ write_sysfs() {
     fi
     if [ -w "$path" ]; then
         printf '%s' "$val" > "$path" 2>/dev/null || true
+    fi
+}
+
+# Tự động gỡ bỏ mọi thiết lập ép 60Hz cũ & force-idle sót lại từ phiên bản trước (1.x -> 2.0)
+cleanup_legacy_refresh_and_doze() {
+    rm -f "$DATA_DIR/.thermal_60hz" 2>/dev/null
+
+    if [ "$DRY_RUN" = "1" ]; then
+        run_cmd settings delete system peak_refresh_rate
+        run_cmd settings delete system min_refresh_rate
+        run_cmd dumpsys deviceidle unforce
+        return 0
+    fi
+
+    if command -v settings >/dev/null 2>&1; then
+        for rkey in peak_refresh_rate min_refresh_rate; do
+            bf="$BAT_BACKUP_DIR/system_${rkey}.orig"
+            if [ -f "$bf" ]; then
+                restore_setting system "$rkey"
+            else
+                cur_rr="$(settings get system "$rkey" 2>/dev/null || true)"
+                case "$cur_rr" in
+                    60|60.0|60.00)
+                        settings delete system "$rkey" >/dev/null 2>&1 || true
+                        ;;
+                esac
+            fi
+        done
+
+        # Chỉ khôi phục oplus_customize_screen_refresh_rate nếu từng có bản sao lưu trước đó
+        for ons in secure system; do
+            obf="$BAT_BACKUP_DIR/${ons}_oplus_customize_screen_refresh_rate.orig"
+            if [ -f "$obf" ]; then
+                restore_setting "$ons" oplus_customize_screen_refresh_rate
+            fi
+        done
+    fi
+
+    if command -v dumpsys >/dev/null 2>&1; then
+        dumpsys deviceidle unforce >/dev/null 2>&1 || true
+    fi
+}
+
+migrate_legacy_once() {
+    ensure_data_dir
+    if [ "$DRY_RUN" = "1" ] || [ ! -f "$V2_MIGRATED_FLAG" ]; then
+        cleanup_legacy_refresh_and_doze
+        if [ "$DRY_RUN" != "1" ]; then
+            : > "$V2_MIGRATED_FLAG" 2>/dev/null
+            log_msg "H&B v2.0.0: đã khôi phục thiết lập tần số quét gốc (gỡ khóa 60Hz) & unforce Doze."
+        fi
     fi
 }
 
@@ -96,7 +176,7 @@ find_charge_ctrl_node() {
     return 1
 }
 
-# Kiểm tra máy có ít nhất 1 node giảm dòng sạc (cho phép sạc siêu mát không cần cắt sạc)
+# Kiểm tra máy có ít nhất 1 node giảm dòng sạc (sạc duy trì siêu mát)
 find_charge_throttle_node() {
     if [ -n "${HSG_MOCK_COOLDOWN_NODE:-}" ]; then
         printf '%s' "$HSG_MOCK_COOLDOWN_NODE"
@@ -146,10 +226,9 @@ set_charging_state() {
     return 0
 }
 
-# Điều tiết dòng sạc theo 4 mức (0=gốc, 1=ấm nhẹ ~2A, 2=chậm mát ~1.2A, 3=duy trì siêu mát ~500-600mA)
-# Ghi đồng thời vào các node hạ dòng sạc khả dụng để giữ máy VẪN SẠC LIÊN TỤC nhưng < 38°C!
+# Điều tiết dòng sạc theo 4 mức (0=gốc, 1=~2A, 2=~1.2A, 3=duy trì siêu mát ~500-600mA)
 set_charging_throttle_level() {
-    lvl="$1" # 0 | 1 | 2 | 3
+    lvl="$1"
     wrote=0
 
     # 1. OPPO/OnePlus oplus_chg cool_down
@@ -173,7 +252,7 @@ set_charging_throttle_level() {
         done
     fi
 
-    # 2. OPPO bcc_current (mA: 0=mặc định không giới hạn, 2000/1200/600mA)
+    # 2. OPPO bcc_current (mA)
     bcc_val=0
     case "$lvl" in
         1) bcc_val=2000 ;;
@@ -205,7 +284,7 @@ set_charging_throttle_level() {
         wrote=1
     fi
 
-    # 4. USB input current limit (µA — giảm trực tiếp công suất đầu vào xuống ~2.5W ở Cấp 3)
+    # 4. USB input current limit (µA)
     for unode in /sys/class/power_supply/usb/current_max /sys/class/power_supply/usb/input_current_limit; do
         if [ -w "$unode" ]; then
             if [ "$DRY_RUN" != "1" ] && [ ! -f "$USB_CURR_BACKUP_FILE" ] && [ -r "$unode" ]; then
@@ -230,9 +309,9 @@ set_charging_throttle_level() {
     return 1
 }
 
-# Hạ đỉnh xung GPU Adreno (kgsl-3d0) một cách an toàn khi tối ưu pin hoặc nhiệt độ tăng
+# Hạ đỉnh xung GPU Adreno (kgsl-3d0) an toàn
 apply_gpu_cap_pct() {
-    pct="$1" # 100 = khôi phục gốc, <100 = hạ trần theo %
+    pct="$1"
     gpu_dir="${HSG_GPU_DIR:-/sys/class/kgsl/kgsl-3d0/devfreq}"
     if [ "$DRY_RUN" = "1" ]; then
         printf 'DRY_RUN: gpu cap %s%% (%s)\n' "$pct" "$gpu_dir"
@@ -299,7 +378,7 @@ apply_cpu_limits_custom() {
     done
 }
 
-# Đọc nhiệt độ pin theo 1/10 độ C (VD: 375 = 37.5°C) — 0 fork
+# Đọc nhiệt độ pin theo 1/10 độ C (0 fork)
 read_temp_tenths() {
     t_file="${HSG_BAT_DIR:-/sys/class/power_supply/battery}/temp"
     if [ -r "$t_file" ]; then
@@ -310,24 +389,22 @@ read_temp_tenths() {
     fi
 }
 
-enable_temp_60hz() {
-    if [ "$BAT_THERMAL_60HZ" = "1" ] && [ "$BAT_REFRESH_60HZ" != "1" ] && [ ! -f "$BAT_THERMAL_60HZ_FLAG" ]; then
-        backup_setting system peak_refresh_rate
-        backup_setting system min_refresh_rate
-        run_cmd settings put system peak_refresh_rate 60.0
-        run_cmd settings put system min_refresh_rate 60.0
-        : > "$BAT_THERMAL_60HZ_FLAG" 2>/dev/null
-    fi
+is_battery_charging() {
+    s_file="${HSG_BAT_DIR:-/sys/class/power_supply/battery}/status"
+    [ -r "$s_file" ] || return 1
+    read -r bst < "$s_file" 2>/dev/null || bst=""
+    case "$bst" in
+        Charging|"Not charging"|Full) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
-restore_temp_60hz() {
-    if [ -f "$BAT_THERMAL_60HZ_FLAG" ]; then
-        if [ "$BAT_REFRESH_60HZ" != "1" ]; then
-            restore_setting system peak_refresh_rate
-            restore_setting system min_refresh_rate
-        fi
-        rm -f "$BAT_THERMAL_60HZ_FLAG" 2>/dev/null
+is_hotspot_and_charging() {
+    [ "$HOTSPOT_COOL_MODE" = "1" ] || return 1
+    if [ -f "$HOTSPOT_ACTIVE_FLAG" ] || [ -f "$BAT_HS_COOL_FLAG" ]; then
+        is_battery_charging && return 0
     fi
+    return 1
 }
 
 resume_thermal_charge_if_paused() {
@@ -339,13 +416,26 @@ resume_thermal_charge_if_paused() {
     fi
 }
 
-# ===== 4-STAGE CONTINUOUS COOL-CHARGE THERMAL GUARD (< 38°C, HOẠT ĐỘNG 24/7) =====
-# Thiết kế vòng kín chia 4 cấp + hysteresis để giữ pin < 38°C MÀ VẪN SẠC LIÊN TỤC:
-# VD mục tiêu 38°C (380):
-#   Cấp 1 (Chặn nóng sớm): >= 35.5°C (355), hạ về 0 khi <= 34.8°C (348)
-#   Cấp 2 (Hạ nhiệt mạnh): >= 36.5°C (365), hạ về 1 khi <= 35.7°C (357)
-#   Cấp 3 (Sạc duy trì siêu mát sát 38°C): >= 37.5°C (375), hạ về 2 khi <= 36.7°C (367)
-#   Cấp 4 (Bảo vệ quá nhiệt khẩn cấp): >= 39.2°C (392), hạ về 3 khi <= 37.8°C (378)
+apply_baseline_cpu_gpu() {
+    if [ -f "$BAT_HS_COOL_FLAG" ] && [ "$HOTSPOT_COOL_MODE" = "1" ]; then
+        # Trong Hotspot Cool Mode: giữ trần Big/Prime dịu hơn (72% / uclamp 60/50/8) hoặc giữ mức extreme nếu thấp hơn
+        if [ "$BAT_OPT_ENABLED" = "1" ] && [ "$BAT_CPU_POWER_CAP" = "1" ] && [ "$BAT_PROFILE" = "extreme" ]; then
+            apply_cpu_limits_custom 55 45 8 70
+            apply_gpu_cap_pct 80
+        else
+            apply_cpu_limits_custom 60 50 8 72
+            apply_gpu_cap_pct 80
+        fi
+        return 0
+    fi
+    if [ "$BAT_OPT_ENABLED" = "1" ] && [ "$BAT_CPU_POWER_CAP" = "1" ]; then
+        apply_cpu_cap
+    else
+        restore_cpu_cap
+    fi
+}
+
+# ===== 4-STAGE CONTINUOUS COOL-CHARGE THERMAL GUARD (35°C – 45°C, KHÔNG KHÓA 60Hz) =====
 thermal_step() {
     load_config
     ensure_data_dir
@@ -356,68 +446,27 @@ thermal_step() {
     fi
 
     t_now="$(read_temp_tenths)"
-    target_t=$((BAT_MAX_TEMP_C * 10))
-
-    lvl1_on=$((target_t - 25))
-    lvl1_off=$((target_t - 32))
-    lvl2_on=$((target_t - 15))
-    lvl2_off=$((target_t - 23))
-    lvl3_on=$((target_t - 5))
-    lvl3_off=$((target_t - 13))
-    lvl4_on=$((target_t + 12))
-    lvl4_off=$((target_t - 2))
+    hs_chg=0
+    is_hotspot_and_charging && hs_chg=1
+    compute_thermal_thresholds "$BAT_MAX_TEMP_T" "$hs_chg"
 
     cur_lvl=0
     [ -r "$BAT_THERMAL_STATE_FILE" ] && read -r cur_lvl < "$BAT_THERMAL_STATE_FILE" 2>/dev/null || cur_lvl=0
     case "$cur_lvl" in 0|1|2|3|4) ;; *) cur_lvl=0 ;; esac
 
-    next_lvl="$cur_lvl"
-    # Lên cấp ngay khi chạm ngưỡng
-    if [ "$t_now" -ge "$lvl4_on" ]; then
-        next_lvl=4
-    elif [ "$t_now" -ge "$lvl3_on" ]; then
-        if [ "$cur_lvl" -eq 4 ] && [ "$t_now" -gt "$lvl4_off" ]; then
-            next_lvl=4
-        else
-            next_lvl=3
-        fi
-    elif [ "$t_now" -ge "$lvl2_on" ]; then
-        if [ "$cur_lvl" -ge 3 ] && [ "$t_now" -gt "$lvl3_off" ]; then
-            next_lvl=3
-        else
-            next_lvl=2
-        fi
-    elif [ "$t_now" -ge "$lvl1_on" ]; then
-        if [ "$cur_lvl" -ge 2 ] && [ "$t_now" -gt "$lvl2_off" ]; then
-            next_lvl=2
-        else
-            next_lvl=1
-        fi
-    else
-        # Xuống cấp từ từ có hysteresis
-        if [ "$cur_lvl" -eq 4 ] && [ "$t_now" -gt "$lvl4_off" ]; then
-            next_lvl=4
-        elif [ "$cur_lvl" -ge 3 ] && [ "$t_now" -gt "$lvl3_off" ]; then
-            next_lvl=3
-        elif [ "$cur_lvl" -ge 2 ] && [ "$t_now" -gt "$lvl2_off" ]; then
-            next_lvl=2
-        elif [ "$cur_lvl" -ge 1 ] && [ "$t_now" -gt "$lvl1_off" ]; then
-            next_lvl=1
-        else
-            next_lvl=0
-        fi
-    fi
+    eval_thermal_level "$t_now" "$cur_lvl"
+    next_lvl="$TH_NEXT_LVL"
 
     if [ "$next_lvl" = "$cur_lvl" ] && [ "$DRY_RUN" != "1" ]; then
         return 0
     fi
 
-    temp_disp="$(awk -v t="$t_now" 'BEGIN { printf "%.1f", t/10.0 }')"
+    temp_disp="$((t_now / 10)).$(( (t_now < 0 ? -t_now : t_now) % 10 ))"
+    eff_disp="$((TH_EFF_T / 10)).$((TH_EFF_T % 10))"
     printf '%s\n' "$next_lvl" > "$BAT_THERMAL_STATE_FILE" 2>/dev/null
 
     case "$next_lvl" in
         4)
-            # Cấp 4: Bảo vệ khẩn cấp quá nhiệt (vượt mục tiêu + 1.2°C)
             if [ "$BAT_THERMAL_PAUSE_CHARGE" = "1" ]; then
                 set_charging_throttle_level 3 || true
                 if set_charging_state disable; then
@@ -426,18 +475,14 @@ thermal_step() {
             fi
             apply_cpu_limits_custom 28 20 5 42
             apply_gpu_cap_pct 40
-            enable_temp_60hz
-            log_msg "Thermal Guard Cấp 4 KHẨN CẤP (${temp_disp}°C): tạm ngắt sạc cho tới khi mát về <${BAT_MAX_TEMP_C}°C, CPU 42%/uclamp 28%, GPU 40%."
+            log_msg "Thermal Guard Cấp 4 KHẨN CẤP (${temp_disp}°C / mục tiêu ${eff_disp}°C): tạm ngắt sạc làm mát, CPU 42%/uclamp 28%, GPU 40% (giữ nguyên 120Hz)."
             ;;
         3)
-            # Cấp 3: Sát ngưỡng 38°C — SẠC DUY TRÌ SIÊU MÁT (KHÔNG NGẮT SẠC nếu máy hỗ trợ hạ dòng!)
             if [ "$BAT_THERMAL_PAUSE_CHARGE" = "1" ]; then
                 if [ "$BAT_THERMAL_KEEP_CHARGING" = "1" ]; then
                     if set_charging_throttle_level 3; then
-                        # Vẫn giữ sạc chạy liên tục ở dòng siêu mát (~500-600mA / cool_down=6)
                         resume_thermal_charge_if_paused
                     else
-                        # Dự phòng nếu kernel hoàn toàn không có node giảm dòng sạc
                         if set_charging_state disable; then
                             : > "$BAT_THERMAL_CHG_PAUSED" 2>/dev/null
                         fi
@@ -451,42 +496,31 @@ thermal_step() {
             fi
             apply_cpu_limits_custom 34 24 5 48
             apply_gpu_cap_pct 48
-            enable_temp_60hz
-            log_msg "Thermal Guard Cấp 3 (${temp_disp}°C): sạc duy trì siêu mát (~500-600mA, không ngắt sạc), CPU 48%/uclamp 34%, GPU 48%."
+            log_msg "Thermal Guard Cấp 3 (${temp_disp}°C / mục tiêu ${eff_disp}°C): sạc duy trì siêu mát (~500-600mA), CPU 48%/uclamp 34%, GPU 48%."
             ;;
         2)
-            # Cấp 2: Hạ nhiệt mạnh (sạc chậm mát ~1.2A)
             resume_thermal_charge_if_paused
             if [ "$BAT_THERMAL_PAUSE_CHARGE" = "1" ]; then
                 set_charging_throttle_level 2 || true
             fi
             apply_cpu_limits_custom 44 34 8 58
             apply_gpu_cap_pct 60
-            restore_temp_60hz
-            log_msg "Thermal Guard Cấp 2 (${temp_disp}°C): sạc chậm mát (~1.2A / cool_down=4), CPU 58%/uclamp 44%, GPU 60%."
+            log_msg "Thermal Guard Cấp 2 (${temp_disp}°C / mục tiêu ${eff_disp}°C): sạc chậm mát (~1.2A / cool_down=4), CPU 58%/uclamp 44%, GPU 60%."
             ;;
         1)
-            # Cấp 1: Chặn nóng sớm trước khi pin kịp tăng lên 37°C
             resume_thermal_charge_if_paused
             if [ "$BAT_THERMAL_PAUSE_CHARGE" = "1" ]; then
                 set_charging_throttle_level 1 || true
             fi
             apply_cpu_limits_custom 52 42 12 68
             apply_gpu_cap_pct 75
-            restore_temp_60hz
-            log_msg "Thermal Guard Cấp 1 (${temp_disp}°C): hạ dòng sạc nhanh sớm (~2A / cool_down=2), CPU 68%/uclamp 52%, GPU 75%."
+            log_msg "Thermal Guard Cấp 1 (${temp_disp}°C / mục tiêu ${eff_disp}°C): giảm sạc sớm (~2A / cool_down=2), CPU 68%/uclamp 52%, GPU 75%."
             ;;
         0)
-            # Cấp 0: Pin mát -> khôi phục tốc độ sạc nhanh & cấu hình tiết kiệm pin nền
             resume_thermal_charge_if_paused
             set_charging_throttle_level 0 || true
-            restore_temp_60hz
-            if [ "$BAT_CPU_POWER_CAP" = "1" ]; then
-                apply_cpu_cap
-            else
-                restore_cpu_cap
-            fi
-            log_msg "Thermal Guard Cấp 0 (${temp_disp}°C - mát): khôi phục tốc độ sạc & mức nền bình thường."
+            apply_baseline_cpu_gpu
+            log_msg "Thermal Guard Cấp 0 (${temp_disp}°C - mát): khôi phục dòng sạc & mức nền bình thường."
             ;;
     esac
 }
@@ -500,7 +534,6 @@ clear_thermal_guard() {
     fi
     set_charging_throttle_level 0 || true
     apply_gpu_cap_pct 100
-    restore_temp_60hz
     printf '0\n' > "$BAT_THERMAL_STATE_FILE" 2>/dev/null
 }
 
@@ -543,20 +576,43 @@ check_charge_limit() {
     fi
 }
 
+# Android 15 / ColorOS 15.0.0.861 Doze: áp dụng cả device_config (Android 12-15) & device_idle_constants
 apply_doze() {
     if [ "$BAT_AGGRESSIVE_DOZE" = "1" ]; then
         backup_setting global device_idle_constants
         run_cmd settings put global device_idle_constants "inactive_to=30000,sensing_to=0,locating_to=0,location_accuracy=20.0,motion_inactive_to=0,idle_after_inactive_to=0,idle_pending_to=30000,max_idle_pending_to=60000,idle_pending_factor=2.0,idle_to=1800000,max_idle_to=21600000,idle_factor=2.0,min_time_to_alarm=300000"
+
+        if [ "$DRY_RUN" = "1" ] || command -v cmd >/dev/null 2>&1; then
+            for kv in \
+                "inactive_to:30000" \
+                "sensing_to:0" \
+                "locating_to:0" \
+                "motion_inactive_to:0" \
+                "idle_after_inactive_to:0" \
+                "idle_pending_to:30000"
+            do
+                dk="${kv%%:*}"
+                dv="${kv##*:}"
+                backup_devcfg device_idle "$dk"
+                run_cmd cmd device_config put device_idle "$dk" "$dv" || true
+            done
+        fi
     else
-        restore_setting global device_idle_constants
+        restore_doze
     fi
+}
+
+restore_doze() {
+    restore_setting global device_idle_constants
+    for dk in inactive_to sensing_to locating_to motion_inactive_to idle_after_inactive_to idle_pending_to; do
+        restore_devcfg device_idle "$dk"
+    done
 }
 
 apply_cpu_cap() {
     if [ "$BAT_CPU_POWER_CAP" = "1" ]; then
         if [ "$BAT_PROFILE" = "extreme" ]; then
             apply_cpu_limits_custom 55 45 12 70
-            # Trong chế độ Cực hạn 24/7, hạ trần GPU nền còn 80% để cắt đỉnh tiêu thụ điện/nhiệt
             apply_gpu_cap_pct 80
         else
             apply_cpu_limits_custom 75 65 25 85
@@ -586,7 +642,6 @@ apply_bg_scan_tweaks() {
         run_cmd settings put global wifi_scan_always_enabled 0
         run_cmd settings put global ble_scan_always_enabled 0
         run_cmd settings put global mobile_data_always_on 0
-        # Android 12-16 App Freezer: đóng băng app nền đã cache -> 0% CPU & 0 wakelock 24/7
         run_cmd settings put global cached_apps_freezer enabled
         run_cmd settings put global app_standby_enabled 1
         run_cmd settings put global adaptive_battery_management_enabled 1
@@ -604,17 +659,17 @@ apply_bg_scan_tweaks() {
     fi
 }
 
-apply_refresh_60hz() {
-    if [ "$BAT_REFRESH_60HZ" = "1" ]; then
-        backup_setting system peak_refresh_rate
-        backup_setting system min_refresh_rate
-        run_cmd settings put system peak_refresh_rate 60.0
-        run_cmd settings put system min_refresh_rate 60.0
-    else
-        if [ ! -f "$BAT_THERMAL_60HZ_FLAG" ]; then
-            restore_setting system peak_refresh_rate
-            restore_setting system min_refresh_rate
-        fi
+set_android_power_saver() {
+    want="$1" # 1 | 0
+    if [ "$DRY_RUN" = "1" ]; then
+        run_cmd cmd power set-mode "$want"
+        return 0
+    fi
+    if command -v cmd >/dev/null 2>&1; then
+        cmd power set-mode "$want" >/dev/null 2>&1 && return 0
+    fi
+    if command -v settings >/dev/null 2>&1; then
+        settings put global low_power "$want" >/dev/null 2>&1 || true
     fi
 }
 
@@ -622,10 +677,13 @@ apply_always_battery_saver() {
     if [ "$BAT_ALWAYS_BATTERY_SAVER" = "1" ]; then
         backup_setting global low_power
         backup_setting global low_power_sticky
-        run_cmd settings put global low_power 1
+        set_android_power_saver 1
         run_cmd settings put global low_power_sticky 1
     else
         if [ ! -f "$BAT_HOTSPOT_FLAG" ]; then
+            if [ -f "$BAT_BACKUP_DIR/global_low_power.orig" ] || [ "$DRY_RUN" = "1" ]; then
+                set_android_power_saver 0
+            fi
             restore_setting global low_power
             restore_setting global low_power_sticky
         fi
@@ -635,22 +693,28 @@ apply_always_battery_saver() {
 # Chỉ hạn chế các app mạng xã hội / video / TMĐT hao pin nền — KHÔNG đụng Zalo/Messenger/WhatsApp để giữ thông báo
 HEAVY_BG_PKGS="com.ss.android.ugc.trill com.zhiliaoapp.musically com.ss.android.ugc.aweme com.facebook.katana com.instagram.android com.instagram.barcelona com.shopee.vn com.lazada.android com.bstar.intl com.google.android.youtube com.netflix.mediaclient tv.twitch.android.app com.lemon.lvoverseas"
 
+apply_heavy_standby_buckets() {
+    if [ "$DRY_RUN" = "1" ] || command -v am >/dev/null 2>&1; then
+        pkg_list=""
+        [ "$DRY_RUN" != "1" ] && command -v pm >/dev/null 2>&1 && pkg_list="$(pm list packages 2>/dev/null)"
+        for pkg in $HEAVY_BG_PKGS; do
+            if [ "$DRY_RUN" = "1" ] || printf '%s\n' "$pkg_list" | grep -qx "package:$pkg"; then
+                run_cmd am set-standby-bucket "$pkg" restricted || true
+                if [ "$DRY_RUN" = "1" ] || command -v cmd >/dev/null 2>&1; then
+                    run_cmd cmd appops set "$pkg" RUN_ANY_IN_BACKGROUND ignore || true
+                fi
+            fi
+        done
+    fi
+}
+
 apply_app_standby_and_gms() {
     if [ "$BAT_APP_STANDBY_RESTRICT" = "1" ]; then
-        if [ "$DRY_RUN" = "1" ] || command -v am >/dev/null 2>&1; then
-            pkg_list=""
-            [ "$DRY_RUN" != "1" ] && command -v pm >/dev/null 2>&1 && pkg_list="$(pm list packages 2>/dev/null)"
-            for pkg in $HEAVY_BG_PKGS; do
-                if [ "$DRY_RUN" = "1" ] || printf '%s\n' "$pkg_list" | grep -qx "package:$pkg"; then
-                    run_cmd am set-standby-bucket "$pkg" restricted || true
-                    if [ "$DRY_RUN" = "1" ] || command -v cmd >/dev/null 2>&1; then
-                        run_cmd cmd appops set "$pkg" RUN_ANY_IN_BACKGROUND ignore || true
-                    fi
-                fi
-            done
-        fi
+        apply_heavy_standby_buckets
     else
-        restore_app_standby
+        if [ ! -f "$BAT_HS_COOL_STANDBY_FLAG" ]; then
+            restore_app_standby
+        fi
     fi
 
     if [ "$BAT_GMS_DOZE" = "1" ]; then
@@ -679,7 +743,7 @@ restore_app_standby() {
     fi
 }
 
-# Ngủ siêu sâu khi tắt màn hình (24/7 kể cả khi không phát Hotspot)
+# Ngủ siêu sâu khi tắt màn hình (ColorOS 15 safe: chỉ nén uclamp CPU, KHÔNG force-idle để giữ thông báo tức thì!)
 apply_screen_off_sleep() {
     load_config
     [ "$BAT_OPT_ENABLED" = "1" ] && [ "$BAT_SCREEN_OFF_SLEEP" = "1" ] || return 0
@@ -689,17 +753,6 @@ apply_screen_off_sleep() {
     write_sysfs "/dev/cpuctl/foreground/cpu.uclamp.max" "20"
     write_sysfs "/dev/cpuctl/background/cpu.uclamp.max" "5"
     write_sysfs "/dev/cpuctl/system-background/cpu.uclamp.max" "5"
-
-    # Nếu không phát Hotspot & không đang sạc: đẩy ngay vào Deep Doze giảm tụt pin chờ xuống tối thiểu
-    if [ ! -f "$BAT_HOTSPOT_FLAG" ]; then
-        b_st=""
-        [ -r "${HSG_BAT_DIR:-/sys/class/power_supply/battery}/status" ] && read -r b_st < "${HSG_BAT_DIR:-/sys/class/power_supply/battery}/status" 2>/dev/null || b_st=""
-        if [ "$b_st" != "Charging" ]; then
-            if [ "$DRY_RUN" = "1" ] || command -v dumpsys >/dev/null 2>&1; then
-                run_cmd dumpsys deviceidle force-idle || true
-            fi
-        fi
-    fi
     : > "$BAT_SCREEN_SLEEP_FLAG" 2>/dev/null
 }
 
@@ -718,48 +771,82 @@ clear_screen_off_sleep() {
         3) apply_cpu_limits_custom 34 24 5 48 ;;
         2) apply_cpu_limits_custom 44 34 8 58 ;;
         1) apply_cpu_limits_custom 52 42 12 68 ;;
-        *)
-            if [ "$BAT_CPU_POWER_CAP" = "1" ]; then
-                apply_cpu_cap
-            else
-                restore_cpu_cap
-            fi
-            ;;
+        *) apply_baseline_cpu_gpu ;;
     esac
 }
 
+# Hồ sơ tản nhiệt chủ động khi phát Wi-Fi Hotspot (Hotspot Cool Mode)
 apply_hotspot_saver() {
     load_config
-    if [ "$BAT_OPT_ENABLED" = "1" ] && [ "$BAT_HOTSPOT_SAVER" = "1" ]; then
-        if [ ! -f "$BAT_HOTSPOT_FLAG" ]; then
-            backup_setting global low_power
-            run_cmd settings put global low_power 1
-            write_sysfs "/dev/cpuctl/background/cpu.uclamp.max" "8"
-            write_sysfs "/dev/cpuctl/system-background/cpu.uclamp.max" "8"
-            : > "$BAT_HOTSPOT_FLAG" 2>/dev/null
-            log_msg "Pin cực hạn Hotspot: đã bật Android Battery Saver + nén tiến trình nền (uclamp=8)."
+    ensure_data_dir
+    : > "$HOTSPOT_ACTIVE_FLAG" 2>/dev/null
+
+    if [ "$HOTSPOT_COOL_MODE" = "1" ]; then
+        if [ ! -f "$BAT_HS_COOL_FLAG" ] || [ "$DRY_RUN" = "1" ]; then
+            : > "$BAT_HS_COOL_FLAG" 2>/dev/null
+            cur_lvl=0
+            [ -r "$BAT_THERMAL_STATE_FILE" ] && read -r cur_lvl < "$BAT_THERMAL_STATE_FILE" 2>/dev/null || cur_lvl=0
+            if [ "$cur_lvl" -eq 0 ] 2>/dev/null; then
+                apply_baseline_cpu_gpu
+            fi
+            if [ "$BAT_APP_STANDBY_RESTRICT" != "1" ]; then
+                apply_heavy_standby_buckets
+                : > "$BAT_HS_COOL_STANDBY_FLAG" 2>/dev/null
+            fi
+            log_msg "Hotspot Cool Mode BẬT: hạ nhẹ trần Big/Prime, hạn chế đồng bộ nền (giữ 120Hz) & giảm ngưỡng nhiệt -1.0°C khi sạc."
         fi
     fi
+
+    if [ "$BAT_OPT_ENABLED" = "1" ] && [ "$BAT_HOTSPOT_SAVER" = "1" ]; then
+        if [ ! -f "$BAT_HOTSPOT_FLAG" ] || [ "$DRY_RUN" = "1" ]; then
+            backup_setting global low_power
+            set_android_power_saver 1
+            : > "$BAT_HOTSPOT_FLAG" 2>/dev/null
+            log_msg "Hotspot Battery Saver: đã bật Android Battery Saver trong lúc phát Wi-Fi."
+        fi
+    fi
+
     thermal_step
 }
 
 clear_hotspot_saver() {
+    rm -f "$HOTSPOT_ACTIVE_FLAG" 2>/dev/null
+    changed=0
+
+    if [ -f "$BAT_HS_COOL_FLAG" ] || [ "$DRY_RUN" = "1" ]; then
+        rm -f "$BAT_HS_COOL_FLAG" 2>/dev/null
+        if [ -f "$BAT_HS_COOL_STANDBY_FLAG" ]; then
+            rm -f "$BAT_HS_COOL_STANDBY_FLAG" 2>/dev/null
+            load_config
+            [ "$BAT_APP_STANDBY_RESTRICT" != "1" ] && restore_app_standby
+        fi
+        changed=1
+    fi
+
     if [ -f "$BAT_HOTSPOT_FLAG" ] || [ "$DRY_RUN" = "1" ]; then
         rm -f "$BAT_HOTSPOT_FLAG" 2>/dev/null
         load_config
         if [ "$BAT_ALWAYS_BATTERY_SAVER" != "1" ]; then
+            set_android_power_saver 0
             restore_setting global low_power
         fi
-        if [ "$BAT_OPT_ENABLED" = "1" ] && [ "$BAT_CPU_POWER_CAP" = "1" ]; then
-            apply_cpu_cap
-        else
-            restore_cpu_cap
+        changed=1
+    fi
+
+    if [ "$changed" = "1" ]; then
+        load_config
+        cur_lvl=0
+        [ -r "$BAT_THERMAL_STATE_FILE" ] && read -r cur_lvl < "$BAT_THERMAL_STATE_FILE" 2>/dev/null || cur_lvl=0
+        if [ "$cur_lvl" -eq 0 ] 2>/dev/null; then
+            apply_baseline_cpu_gpu
         fi
-        log_msg "Pin cực hạn Hotspot: đã khôi phục trạng thái nền khi tắt phát Wi-Fi."
+        thermal_step
+        log_msg "Hotspot Cool Mode TẮT: đã khôi phục trạng thái nền sau khi tắt phát Wi-Fi."
     fi
 }
 
 emit_battery_json() {
+    load_config
     bdir="${HSG_BAT_DIR:-/sys/class/power_supply/battery}"
     cap=0
     temp_tenths=0
@@ -770,6 +857,7 @@ emit_battery_json() {
     charge_throttle="false"
     charge_paused="false"
     screen_sleep="false"
+    hs_cool="false"
     thermal_lvl=0
 
     [ -r "$bdir/capacity" ] && read -r cap < "$bdir/capacity" 2>/dev/null || cap=0
@@ -784,7 +872,13 @@ emit_battery_json() {
         charge_paused="true"
     fi
     [ -f "$BAT_SCREEN_SLEEP_FLAG" ] && screen_sleep="true"
+    [ -f "$BAT_HS_COOL_FLAG" ] && hs_cool="true"
     [ -r "$BAT_THERMAL_STATE_FILE" ] && read -r thermal_lvl < "$BAT_THERMAL_STATE_FILE" 2>/dev/null || thermal_lvl=0
+
+    hs_chg=0
+    is_hotspot_and_charging && hs_chg=1
+    compute_thermal_thresholds "$BAT_MAX_TEMP_T" "$hs_chg"
+    eff_c="$((TH_EFF_T / 10)).$((TH_EFF_T % 10))"
 
     curr_ma="$(awk -v c="$curr_ua" 'BEGIN {
         v = c + 0;
@@ -798,12 +892,15 @@ emit_battery_json() {
         printf "%.0f", val;
     }')"
 
-    printf '{"capacity":%s,"temp_c":%s,"current_ma":%s,"voltage_mv":%s,"status":"%s","charge_ctrl_supported":%s,"charge_throttle_supported":%s,"charge_paused":%s,"screen_sleep_active":%s,"thermal_level":%s}' \
-        "${cap:-0}" "${temp_c:-0.0}" "${curr_ma:-0}" "${volt_mv:-0}" "$(json_escape "$status")" "$charge_ctrl" "$charge_throttle" "$charge_paused" "$screen_sleep" "${thermal_lvl:-0}"
+    printf '{"capacity":%s,"temp_c":%s,"current_ma":%s,"voltage_mv":%s,"status":"%s","charge_ctrl_supported":%s,"charge_throttle_supported":%s,"charge_paused":%s,"screen_sleep_active":%s,"hotspot_cool_active":%s,"hotspot_charging_shift":%s,"effective_max_temp_c":%s,"thermal_level":%s}' \
+        "${cap:-0}" "${temp_c:-0.0}" "${curr_ma:-0}" "${volt_mv:-0}" "$(json_escape "$status")" \
+        "$charge_ctrl" "$charge_throttle" "$charge_paused" "$screen_sleep" "$hs_cool" \
+        "$([ "$hs_chg" = "1" ] && printf 'true' || printf 'false')" "$eff_c" "${thermal_lvl:-0}"
 }
 
 apply_battery_all() {
     load_config
+    migrate_legacy_once
     if [ "$BAT_OPT_ENABLED" != "1" ]; then
         restore_battery_all
         return 0
@@ -812,23 +909,23 @@ apply_battery_all() {
     apply_doze
     apply_cpu_cap
     apply_bg_scan_tweaks
-    apply_refresh_60hz
     apply_always_battery_saver
     apply_app_standby_and_gms
     check_charge_limit
     thermal_step
 
     : > "$BAT_APPLIED_FLAG" 2>/dev/null
-    log_msg "Đã áp dụng Pin Cực Hạn 24/7 & Thermal Guard 4 cấp [max=${BAT_MAX_TEMP_C}°C, keep_chg=${BAT_THERMAL_KEEP_CHARGING}, profile=${BAT_PROFILE}]"
+    log_msg "H&B Pin Cực Hạn 24/7 & Thermal Guard 4 cấp [max=${BAT_MAX_TEMP_C}°C, keep_chg=${BAT_THERMAL_KEEP_CHARGING}, cool_hs=${HOTSPOT_COOL_MODE}, profile=${BAT_PROFILE}, 120Hz=preserved]"
 }
 
 restore_battery_all() {
     clear_thermal_guard
     rm -f "$BAT_SCREEN_SLEEP_FLAG" 2>/dev/null
     clear_hotspot_saver
+    set_android_power_saver 0
     restore_setting global low_power
     restore_setting global low_power_sticky
-    restore_setting global device_idle_constants
+    restore_doze
     restore_cpu_cap
     restore_setting global wifi_scan_always_enabled
     restore_setting global ble_scan_always_enabled
@@ -838,8 +935,7 @@ restore_battery_all() {
     restore_setting global adaptive_battery_management_enabled
     restore_setting global activity_starts_logging_enabled
     restore_setting secure send_action_app_error
-    restore_setting system peak_refresh_rate
-    restore_setting system min_refresh_rate
+    cleanup_legacy_refresh_and_doze
     restore_app_standby
     if [ "$DRY_RUN" = "1" ] || command -v dumpsys >/dev/null 2>&1; then
         run_cmd dumpsys deviceidle whitelist +com.google.android.gms || true
@@ -848,13 +944,14 @@ restore_battery_all() {
         set_charging_state enable || true
         rm -f "$BAT_CHARGE_PAUSED_FLAG" 2>/dev/null
     fi
-    rm -f "$BAT_APPLIED_FLAG" "$BAT_THERMAL_STATE_FILE" "$GPU_MAX_BACKUP_FILE" "$CHG_CURR_BACKUP_FILE" "$USB_CURR_BACKUP_FILE" 2>/dev/null
-    log_msg "Đã khôi phục toàn bộ thiết lập pin & nhiệt độ về mặc định hệ thống."
+    rm -f "$BAT_APPLIED_FLAG" "$BAT_THERMAL_STATE_FILE" "$GPU_MAX_BACKUP_FILE" "$CHG_CURR_BACKUP_FILE" "$USB_CURR_BACKUP_FILE" "$HOTSPOT_ACTIVE_FLAG" "$BAT_HS_COOL_FLAG" "$BAT_HS_COOL_STANDBY_FLAG" 2>/dev/null
+    log_msg "Đã khôi phục toàn bộ thiết lập pin & nhiệt độ về mặc định hệ thống (bao gồm tần số quét gốc)."
 }
 
 case "$1" in
     apply) apply_battery_all ;;
     restore) restore_battery_all ;;
+    migrate) migrate_legacy_once ;;
     hotspot-on) apply_hotspot_saver ;;
     hotspot-off) clear_hotspot_saver ;;
     screen-off) apply_screen_off_sleep ;;
@@ -863,7 +960,7 @@ case "$1" in
     check-charge) check_charge_limit ;;
     stats) emit_battery_json; printf '\n' ;;
     *)
-        echo "Usage: $0 {apply|restore|hotspot-on|hotspot-off|screen-off|screen-on|thermal-step|check-charge|stats}" >&2
+        echo "Usage: $0 {apply|restore|migrate|hotspot-on|hotspot-off|screen-off|screen-on|thermal-step|check-charge|stats}" >&2
         exit 1
         ;;
 esac

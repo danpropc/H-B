@@ -1,11 +1,10 @@
 #!/system/bin/sh
-# Hotspot Guard - Boot Service Script (late_start)
+# H&B (Hotspot and Battery manager) v2.0.0 - Boot Service Script (late_start)
 
 MODDIR="${0%/*}"
 DATA_DIR="/data/adb/hotspot_guard"
 PID_FILE="$DATA_DIR/daemon.pid"
 
-# Đảm bảo PATH đầy đủ trên mọi bản Android / KernelSU
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
 
 # Chờ hệ thống khởi động hoàn tất (tối đa ~180 giây)
@@ -30,12 +29,18 @@ if [ -f "$PID_FILE" ]; then
     rm -f "$PID_FILE"
 fi
 
-# Áp dụng tối ưu pin & khống chế nhiệt độ ngay sau khi máy khởi động
+# 1. Tự động gỡ bỏ thiết lập ép 60Hz/force-idle cũ & áp dụng tối ưu pin + Thermal Guard 4 cấp
 if [ -f "$MODDIR/bin/battery.sh" ]; then
+    sh "$MODDIR/bin/battery.sh" migrate </dev/null >/dev/null 2>&1 || true
     sh "$MODDIR/bin/battery.sh" apply </dev/null >/dev/null 2>&1 &
 fi
 
-# Khởi chạy daemon giám sát Wi-Fi Hotspot & Nhiệt độ nền (tách session hoàn toàn bằng setsid)
+# 2. Kích hoạt ngay Chặn quảng cáo 24/7 trên máy chính (kể cả khi chưa bật Hotspot)
+if [ -f "$MODDIR/bin/engine.sh" ]; then
+    sh "$MODDIR/bin/engine.sh" sync-adblock </dev/null >/dev/null 2>&1 &
+fi
+
+# 3. Khởi chạy 1 daemon hướng sự kiện duy nhất (tách session hoàn toàn bằng setsid)
 if command -v setsid >/dev/null 2>&1; then
     setsid sh "$MODDIR/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
 else

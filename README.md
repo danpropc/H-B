@@ -1,55 +1,61 @@
-# Hotspot Guard — Module KernelSU (WebUI)
+# H&B — Hotspot and Battery manager (v2.0.0)
 
-Module dành cho thiết bị Android đã root bằng **KernelSU / KernelSU-Next / APatch** (hoặc Magisk + KSUWebUI / WebUI-X), giúp **giới hạn tốc độ truy cập mạng** và **chặn / bóp băng thông các ứng dụng tốn nhiều dữ liệu** (TikTok, YouTube, Facebook Reels, Instagram, Netflix, Twitch, Shopee Live, Bilibili/Douyin...) khi bạn bật **Phát Wi-Fi (Hotspot / Tethering)**.
+> Module **KernelSU / APatch / Magisk + WebUI 100% offline**, thiết kế tối ưu cho **OPPO Find X6 Pro (Snapdragon 8 Gen 2 • ColorOS 15.0.0.861 / Android 15)** và các máy Android đã root có pin chai (~78%).
+>
+> **Tên hiển thị trong KernelSU:** `Hotspot and Battery manager`  
+> **Repository GitHub:** [danpropc/H-B](https://github.com/danpropc/H-B) *(GitHub không hỗ trợ ký tự `&` trong URL repo nên dùng slug `H-B`)*
 
-## Tính năng chính
+---
 
-1. **Giới hạn tốc độ mạng khi phát Wi-Fi Hotspot (Tổng & Từng thiết bị)**:
-   - Hỗ trợ **2 chế độ mặc định**:
-     - **Mỗi thiết bị độc lập (`per_device`)**: mỗi máy kết nối đều nhận riêng tối đa mức tốc độ bạn đặt (VD: mỗi máy tối đa `5 Mbps` Download / `2 Mbps` Upload).
-     - **Chia chung tổng (`shared`)**: toàn bộ thiết bị kết nối chia chung tổng băng thông.
-   - **Đặt tốc độ riêng cho từng thiết bị theo MAC**: ngay trong tab **Thiết bị**, bạn có thể chọn bất kỳ máy nào đang kết nối để giới hạn tốc độ Download/Upload riêng (VD: điện thoại A `1 Mbps`, laptop B `10 Mbps`, máy C cấp **VIP không giới hạn**, hoặc **Chặn**).
-   - Daemon nền tự động nhận diện thiết bị mới kết nối vào Hotspot để cấp nhánh `tc` HTB riêng trong vài giây.
-   - Ưu tiên dùng Linux Traffic Control (`tc` HTB + `fq_codel` / TBF + `ingress`), tự động dự phòng sang `iptables hashlimit` nếu kernel bị rút gọn.
+## Điểm nổi bật của H&B v2.0.0
 
-2. **Chặn hoặc Bóp băng thông ứng dụng tốn dữ liệu (4 lớp bảo vệ)**:
-   - Hỗ trợ 3 chế độ cho từng ứng dụng:
-     - **Cho phép**: truy cập bình thường.
-     - **Bóp tốc độ (Throttle)**: đánh dấu kết nối (`CONNMARK` dùng bit 29 `0x20000000` an toàn, không đụng bit định tuyến của Android `netd`) và đưa vào nhánh `tc` HTB tốc độ thấp (mặc định 300 Kbps) — giúp video tự hạ xuống 144p–240p thay vì ngốn hết data 4G/5G.
-     - **Chặn hẳn (Block)**: kết hợp chặn DNS wire-format (cả `INPUT` vào `dnsmasq` lẫn `FORWARD` ra `8.8.8.8`/`1.1.1.1`) + chặn TLS SNI TCP 443 (`tcp-reset`) + chặn QUIC UDP 443 + chặn DoT TCP 853 trên cả **IPv4 và IPv6**.
-   - **Tự động tắt BPF/Hardware Tether Offload** khi phát Wi-Fi để đảm bảo gói tin không đi tắt bỏ qua `iptables`/`tc` trên Android 11–16 (và tự khôi phục khi tắt Hotspot hoặc gỡ module).
-   - Hỗ trợ thêm **tên miền tùy chỉnh** và tùy chọn **chặn luôn app trên chính máy phát (theo UID)** khi đang chia sẻ Wi-Fi.
+### 1. Tuỳ chỉnh giới hạn nhiệt độ tối đa (35°C – 45°C, bước 0.5°C)
+- Ô nhập số trực tiếp (`35` – `45°C`, bước `0.5°C`) đồng bộ hai chiều với thanh trượt và kiểm tra chặt chẽ giá trị ngoài khoảng.
+- **4-Stage Continuous Cool-Charge Thermal Guard** tự động nội suy tỷ lệ thuận 4 cấp giảm dòng sạc (`oplus_chg cool_down`, `bcc_current`, `constant_charge_current_max`, `usb/current_max`) và trần CPU/GPU theo ngưỡng bạn chọn:
+  - **Cấp 1** (~−2.5°C): giảm dòng sạc sớm ~2A, uclamp 52%, GPU 75%.
+  - **Cấp 2** (~−1.5°C): sạc chậm mát ~1.2A, uclamp 44%, GPU 60%.
+  - **Cấp 3** (~−0.5°C): **sạc duy trì siêu mát ~500–600mA** (vẫn sạc liên tục, không ngắt sạc trừ khi người dùng tắt tùy chọn giữ sạc), uclamp 34%, GPU 48%.
+  - **Cấp 4** (~+1.2°C): chỉ tạm ngắt sạc khẩn cấp khi vượt an toàn, tự mở lại sạc duy trì ngay khi hạ về dưới ngưỡng.
 
-3. **Mở rộng chặn quảng cáo AdAway / Re-Malwack sang thiết bị Hotspot (`dnsmasq` :5354)**:
-   - Tự động khởi chạy proxy `dnsmasq` đọc trực tiếp `/system/etc/hosts` (AdAway, Re-Malwack hoặc bất kỳ module chặn quảng cáo hosts nào) + tự động chèn `address=/domain/0.0.0.0` cho các app đang bị chặn.
-   - Chuyển hướng DNS IPv4 (`NAT PREROUTING` cổng `53 -> 5354`, thiết bị VIP tự động bỏ qua), xóa rule DNAT DNS cạnh tranh của Android, xóa bảng `conntrack` DNS và **chặn rò rỉ DNS IPv6** (chỉ chặn cổng 53, vẫn giữ web IPv6 bình thường).
-   - Hỗ trợ chọn nhanh DNS đầu nguồn (Cloudflare + Google, AdGuard DNS, Quad9, Google DNS) ngay trên WebUI.
+### 2. Không khoá tần số quét 60Hz & Tối ưu mượt mà cho ColorOS 15.0.0.861
+- **Gỡ bỏ hoàn toàn** mọi cơ chế ép 60Hz (`peak_refresh_rate`, `min_refresh_rate`, `oplus_customize_screen_refresh_rate`, SurfaceFlinger) — giữ nguyên tần số quét thích ứng **120Hz / LTPO** ở mọi chế độ.
+- Tự động khôi phục các thiết lập ép 60Hz cũ và chạy `dumpsys deviceidle unforce` ngay khi khởi động / cập nhật từ bản 1.x lên 2.0.
+- Hỗ trợ Android 15 Doze qua `cmd device_config put device_idle` (kèm sao lưu/khôi phục gốc), App Freezer (`cached_apps_freezer`), `uclamp`, `cmd power set-mode` và **không gọi `force-idle`** khi tắt màn hình để giữ thông báo Zalo/Messenger tức thì.
 
-4. **Tối ưu Pin Cực Hạn 24/7 & Sạc Duy Trì Siêu Mát `< 38°C` (hoạt động cả khi KHÔNG phát Wi-Fi)**:
-   - **4-Stage Continuous Cool-Charge Thermal Guard (`< 38°C`, chỉnh được 35–44°C — chạm 38°C VẪN SẠC LIÊN TỤC!)**:
-     - **Cấp 0 (`<= 34.8°C`)**: Sạc bình thường; GPU 80% (chế độ Cực hạn) / 100% (Cân bằng).
-     - **Cấp 1 (`>= 35.5°C`)**: Chặn nóng sớm — giảm dòng sạc SuperVOOC (`oplus_chg cool_down=2` / `~2A`), CPU `uclamp 52%` / Big-Prime `68%`, GPU `75%`.
-     - **Cấp 2 (`>= 36.5°C`)**: Hạ nhiệt mạnh — sạc chậm mát (`cool_down=4` / `~1.2A`), CPU `uclamp 44%` / Big-Prime `58%`, GPU `60%`.
-     - **Cấp 3 (`>= 37.5°C` — Sạc duy trì siêu mát)**: Hạ dòng xuống `cool_down=6` / `~500–600mA` (`~2.5W` thay vì `60–100W`), **VẪN GIỮ SẠC CHẠY LIÊN TỤC KHÔNG CẮT SẠC**, kết hợp CPU `uclamp 34%` / Big-Prime `48%`, GPU `48%`, tạm hạ 60Hz → giữ nhiệt ổn định `36.8°C–37.8°C` trong khi pin vẫn lên %.
-     - **Cấp 4 (`>= 39.2°C` — Bảo vệ khẩn cấp)**: Chỉ tạm ngắt sạc nếu nhiệt vẫn vượt ngưỡng an toàn (chơi game nặng ngoài nắng...) và lập tức mở lại sạc duy trì Cấp 3 khi nguội về `37.8°C`.
-   - **Tiết kiệm pin cực hạn 24/7 (dù tắt Hotspot hay tắt lọc mạng)**:
-     - **App Freezer (`cached_apps_freezer=enabled`)**, **Aggressive Doze 30s**, **Ngủ siêu sâu khi tắt màn hình (`uclamp 25/20/5` + `force-idle`)**, **GPU nền 80%**, **tùy chọn Android Battery Saver 24/7**, tắt quét nền Wi-Fi/BLE & `mobile_data_always_on=0`, Standby Restricted (giữ nguyên Zalo/Messenger), GMS Doze, khóa 60Hz AMOLED, Ngắt sạc bảo vệ pin chai theo %.
-   - **0% CPU khi tắt màn hình & không sạc** (netlink `ip monitor` + 0-fork read nhiệt độ mỗi 10s khi màn hình sáng/đang sạc). Khôi phục 100% thiết lập gốc khi tắt hoặc gỡ module.
+### 3. Quản lý, đặt tên gợi nhớ & giới hạn tốc độ độc lập từng thiết bị Hotspot
+- Hiển thị theo thời gian thực toàn bộ thiết bị kết nối (gộp từ `ip neigh`, `/proc/net/arp` và `dnsmasq.leases`).
+- **Tên gợi nhớ bền vững (Custom Alias):** đặt / sửa / xóa tên dễ nhớ (VD: *"iPad của tôi"*, *"Laptop làm việc"*, *"Máy khách"*), lưu theo ánh xạ `MAC -> Alias` tại `/data/adb/hotspot_guard/aliases.conf` — tự nhận đúng tên dù DHCP cấp lại IP khác.
+- **Giới hạn tốc độ từng máy tức thì:** bật/tắt giới hạn Download/Upload riêng, cấp VIP hoặc Chặn; cập nhật ngay nhánh `tc` HTB bằng `tc class change` **không làm rớt kết nối các máy khác**.
 
-5. **Giao diện WebUI 5 tab rõ ràng & Điều khiển nhanh**:
-   - **Tổng quan** (giữ đầy đủ **Chế độ cấu hình nhanh** 1 chạm), **Tốc độ**, **Chặn App** (tách riêng toàn bộ chặn/bóp TikTok, YouTube, Reels, AdBlock hosts), **Thiết bị** (**thanh trượt kéo trực tiếp tốc độ Download/Upload cho từng máy kết nối**, VIP, Chặn), và **Pin cực hạn** (kèm điều khiển **Khống chế nhiệt 24/7 `< 38°C`**).
-   - Tự cập nhật trạng thái trực tiếp trên thẻ module (`module.prop`), hỗ trợ nút **Action** và lệnh `su -c hguard`.
+### 4. Chặn quảng cáo 24/7 trên máy chính + Dùng chung Hotspot + Chặn web tuỳ biến
+- **Chặn quảng cáo 24/7 trên chính điện thoại (kể cả khi tắt Hotspot):** hoạt động trên Wi-Fi và 4G/5G bằng cách chuyển hướng `OUTPUT :53` → `dnsmasq :5354`, **loại trừ chính tiến trình `dnsmasq` (`-m owner --uid-owner 0 --gid-owner 3004 -j RETURN`)** chống lặp vô hạn, tự động **fail-open** nếu `dnsmasq` ngừng và tự nhường nếu máy bật Private DNS cố định.
+- **Tích hợp sẵn bộ lọc gọn nhẹ** (`bin/adblock_base.conf`, >200 tên miền QC/tracker phổ biến toàn cầu + Việt Nam), tự gộp với `/system/etc/hosts` (AdAway / Re-Malwack) nếu có.
+- **Dùng chung khi phát Hotspot:** mọi máy kết nối tự động hưởng bộ lọc (trừ máy VIP) + chặn rò rỉ DNS IPv6 cổng 53.
+- **Mục Chặn trang web tuỳ biến:** thêm, bật/tắt nhanh từng tên miền hoặc xóa trực tiếp trên WebUI; tự ghi `address=/domain/0.0.0.0` & `address=/domain/::`, reload `dnsmasq` và flush `conntrack` DNS tức thì.
 
-## Cách cài đặt
+### 5. Kiến trúc tiến trình siêu gọn & Chống nóng chuyên sâu khi phát Wi-Fi
+- **Tối đa 1 daemon quản lý chính + 1 tiến trình `dnsmasq` (`--cache-size=1000 --no-poll`)**, không đẻ tiến trình rác/zombie.
+- **100% Event-Driven (Single-FIFO):** lắng nghe `ip -o monitor link neigh` + `inotifyd` theo dõi thay đổi cấu hình + bộ hẹn giờ thích ứng (`10s` khi màn sáng/đang sạc/phát Wi-Fi, `60s` khi tắt màn không sạc). **Không vòng lặp polling `sleep 1`/`sleep 2`.**
+- **0-fork kiểm tra nhiệt/pin:** chỉ dùng POSIX built-in `read < /sys/...`. Khi **tắt màn hình + không cắm sạc + pin mát**, tạm dừng hoàn toàn việc đọc cảm biến nhiệt độ.
+- **Fast-Path gói tin:** chèn rule `ESTABLISHED,RELATED` (`connbytes 6:`) ở đầu `HSG_FWD_IN` và `HSG_FWD_OUT` để gói đã thiết lập thoát ngay O(1) mà vẫn giữ nguyên SNI DPI 5 gói đầu và thống kê `tetherctrl_FORWARD` của Android. Chỉ tắt BPF/Hardware Tether Offload khi thực sự có luật giới hạn tốc độ hoặc chặn app.
+- **Hotspot Cool Mode:** khi phát Wi-Fi, tự hạ nhẹ trần cụm Big/Prime (`uclamp` + `scaling_max_freq`), hạn chế đồng bộ nền không thiết yếu và **hạ ngưỡng Thermal Guard sớm hơn 1.0°C** nếu vừa phát Wi-Fi vừa sạc.
 
-1. Tải tệp `dist/HotspotGuard-KSU-v1.6.0.zip` (hoặc tải từ [GitHub Releases](https://github.com/danpropc/ksu-hotspot-guard/releases)) về điện thoại.
-2. Mở **KernelSU Manager** (hoặc KernelSU-Next / APatch) -> chọn tab **Modules** -> **Install** -> chọn tệp `.zip`.
-3. Khởi động lại điện thoại (**Reboot**).
-4. Mở lại **KernelSU Manager** -> **Modules** -> tìm **Hotspot Guard** -> nhấn **Open WebUI** (hoặc dùng `su -c hguard` trong Terminal).
+---
 
-## Tự đóng gói và kiểm thử từ mã nguồn
+## Cài đặt & Sử dụng
+
+1. Tải file `HnB-KSU-v2.0.0.zip` từ mục [Releases](https://github.com/danpropc/H-B/releases).
+2. Mở **KernelSU Manager → Modules → Install from storage** → chọn file ZIP → khởi động lại máy.
+3. Mở **KernelSU → Modules → Hotspot and Battery manager → Open WebUI** (hoặc dùng lệnh `su -c hguard [status|toggle|reload|logs]`).
+
+> Cập nhật từ bản `Hotspot Guard v1.x`: giữ nguyên `id=hotspot_guard` và thư mục `/data/adb/hotspot_guard` nên toàn bộ cấu hình cũ được bảo toàn, đồng thời tự động gỡ bỏ các thiết lập ép 60Hz cũ.
+
+---
+
+## Kiểm thử & Đóng gói từ mã nguồn
 
 ```sh
 sh test.sh
 ```
-Tệp module hoàn chỉnh sẽ được tạo tại `dist/HotspotGuard-KSU-v1.6.0.zip`.
+
+File ZIP flashable được tạo tại `dist/HnB-KSU-v2.0.0.zip`.

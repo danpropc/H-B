@@ -1,9 +1,13 @@
 #!/system/bin/sh
-# Hotspot Guard v1.6.0 - 24/7 Ultra Low-Power Hotspot, Screen-Off Sleep & 4-Stage Thermal Guard (<38°C) Daemon
-# - Hoạt động 24/7 kể cả khi KHÔNG phát Hotspot hay tắt lọc mạng (miễn bật Tối ưu Pin)
-# - Kiểm tra nhiệt độ pin & trạng thái màn hình bằng 1 lệnh read sysfs (0 fork!) -> chỉ gọi battery.sh khi đổi cấp
-# - Khi màn hình SÁNG, đang sạc hoặc pin ấm: kiểm tra mỗi 10s (0-fork) để giữ pin <38°C mọi lúc (chơi game, 5G, sạc nhanh)
-# - Khi màn hình TẮT + không sạc + pin mát + không phát Hotspot: ngủ sâu qua kernel netlink (0% CPU)
+# H&B (Hotspot and Battery manager) v2.0.0 - Ultra-Light Event-Driven Single-FIFO Daemon
+# Kiến trúc tiến trình siêu gọn (0% CPU khi nhàn rỗi, không vòng lặp sleep 1/2, không zombie):
+# - 1 daemon quản lý chính duy nhất dùng 1 FIFO sự kiện:
+#     1) `ip -o monitor link neigh` bắt tức thì sự kiện bật/tắt Hotspot & thiết bị mới kết nối
+#     2) `inotifyd` theo dõi thay đổi cấu hình từ WebUI/CLI (kèm dự phòng SIGUSR1)
+#     3) Bộ hẹn giờ thích ứng: 10s khi màn sáng / đang sạc / phát Wi-Fi; 60s khi tắt màn + không sạc
+# - Kiểm tra nhiệt độ/pin/màn hình 100% bằng POSIX built-in `read < /sys/...` (0 fork lệnh ngoài)
+# - Khi TẮT màn hình + KHÔNG cắm sạc (+ pin mát): TẠM DỪNG HOÀN TOÀN việc đọc cảm biến nhiệt độ
+# - Giám sát dnsmasq :5354 (fail-open tự gỡ redirect nếu dnsmasq gặp sự cố)
 
 MODDIR="${0%/*}/.."
 . "$MODDIR/bin/common.sh"
@@ -20,9 +24,15 @@ printf '%s\n' "$$" > "$PID_FILE"
 
 CFG_STAMP="$DATA_DIR/.cfg_stamp"
 THERMAL_STATE_FILE="$DATA_DIR/thermal_level"
-MON_PID=""
+EVENT_FIFO="$DATA_DIR/.events.$$.fifo"
+TICK_FILE="$DATA_DIR/.tick_sec"
 
-# Tìm 1 lần đường dẫn backlight sysfs (0-fork cho tất cả lần kiểm tra sau)
+IPMON_PID=""
+INOTIFY_PID=""
+TICK_PID=""
+DNS_RETRY_DONE=0
+
+# Tìm 1 lần duy nhất nút backlight sysfs (0-fork cho toàn bộ vòng đời daemon)
 BACKLIGHT_NODE=""
 for bl in /sys/class/backlight/panel0-backlight/brightness /sys/class/backlight/*/brightness /sys/class/leds/lcd-backlight/brightness; do
     if [ -r "$bl" ]; then
@@ -31,30 +41,46 @@ for bl in /sys/class/backlight/panel0-backlight/brightness /sys/class/backlight/
     fi
 done
 
-stop_netlink_wait() {
-    if [ -n "$MON_PID" ]; then
-        kill "$MON_PID" 2>/dev/null
-        MON_PID=""
+# 0-fork timestamp từ /proc/uptime (giây nguyên)
+uptime_sec() {
+    if [ -r /proc/uptime ]; then
+        read -r up_s _ < /proc/uptime 2>/dev/null || up_s="0"
+        UP_NOW="${up_s%%.*}"
+        case "$UP_NOW" in ''|*[!0-9]*) UP_NOW=0 ;; esac
+    else
+        UP_NOW=0
     fi
 }
 
 cleanup() {
-    stop_netlink_wait
-    rm -f "$PID_FILE" "$CFG_STAMP" 2>/dev/null
+    [ -n "$IPMON_PID" ] && kill "$IPMON_PID" 2>/dev/null || true
+    [ -n "$INOTIFY_PID" ] && kill "$INOTIFY_PID" 2>/dev/null || true
+    [ -n "$TICK_PID" ] && kill "$TICK_PID" 2>/dev/null || true
+    exec 3>&- 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -f "$EVENT_FIFO" "$TICK_FILE" "$PID_FILE" "$CFG_STAMP" 2>/dev/null
     exit 0
 }
 trap cleanup INT TERM
-trap 'stop_netlink_wait' USR1
+trap 'printf "RELOAD\n" >&3 2>/dev/null || true' USR1
 
 load_config
 check_capabilities
 : > "$CFG_STAMP" 2>/dev/null
+[ -f "$RELOAD_FLAG" ] || : > "$RELOAD_FLAG" 2>/dev/null
+printf '%s\n' "${POLL_INTERVAL:-10}" > "$TICK_FILE" 2>/dev/null
 
-DAEMON_MODE="low_power_poll"
-[ "$CAP_IP_MONITOR" = "1" ] && DAEMON_MODE="netlink_event"
+DAEMON_MODE="event_hybrid"
+if [ "$CAP_IP_MONITOR" = "1" ] && [ "$CAP_INOTIFYD" = "1" ]; then
+    DAEMON_MODE="event_driven"
+elif [ "$CAP_IP_MONITOR" = "1" ]; then
+    DAEMON_MODE="netlink_event"
+else
+    DAEMON_MODE="low_power_poll"
+fi
 printf '%s\n' "$DAEMON_MODE" > "$DATA_DIR/daemon_mode" 2>/dev/null
 
-log_msg "Daemon Hotspot Guard v1.6.0 khởi động (PID $$, mode=$DAEMON_MODE, ThermalMax=${BAT_MAX_TEMP_C}°C, KeepChg=${BAT_THERMAL_KEEP_CHARGING})"
+log_msg "H&B Daemon v${HSG_VERSION} khởi động (PID $$, mode=$DAEMON_MODE, MaxTemp=${BAT_MAX_TEMP_C}°C, LocalAdBlock=${ADBLOCK_LOCAL_ENABLED}, CoolHS=${HOTSPOT_COOL_MODE})"
 
 last_state="init"
 last_iface=""
@@ -62,12 +88,16 @@ last_clients_fp=""
 fail_streak=0
 last_client_reload=0
 last_screen_state="unknown"
+last_tick_val="${POLL_INTERVAL:-10}"
+last_verify_up=0
 
 reload_config_if_changed() {
     if [ ! -f "$CFG_STAMP" ] || [ "$CONFIG_FILE" -nt "$CFG_STAMP" ]; then
         load_config
         : > "$CFG_STAMP" 2>/dev/null
+        return 0
     fi
+    return 1
 }
 
 clients_fingerprint() {
@@ -86,7 +116,20 @@ is_screen_on() {
     return 0
 }
 
-# 0-fork phát hiện chuyển trạng thái màn hình để kích hoạt Ngủ Siêu Sâu 24/7
+# 0-fork đọc trạng thái sạc pin (đặt biến BAT_CHG_STATE=1/0)
+read_charging_flag_zero_fork() {
+    BAT_CHG_STATE=0
+    b_st=""
+    if [ -r /sys/class/power_supply/battery/status ]; then
+        read -r b_st < /sys/class/power_supply/battery/status 2>/dev/null || b_st=""
+    fi
+    case "$b_st" in
+        Charging|Full|"Not charging") BAT_CHG_STATE=1 ;;
+        *) BAT_CHG_STATE=0 ;;
+    esac
+}
+
+# 0-fork phát hiện tắt/mở màn hình cho chế độ Ngủ Siêu Sâu (chỉ nén uclamp, KHÔNG force-idle)
 check_screen_sleep_zero_fork() {
     [ "$BAT_OPT_ENABLED" = "1" ] && [ "$BAT_SCREEN_OFF_SLEEP" = "1" ] || return 0
     [ -n "$BACKLIGHT_NODE" ] || return 0
@@ -107,151 +150,109 @@ check_screen_sleep_zero_fork() {
     fi
 }
 
-# 0-fork kiểm tra nhiệt độ pin 4 cấp & giới hạn % sạc (chạy 24/7 kể cả khi tắt Hotspot)
+# 0-fork kiểm tra Thermal Guard 4 cấp (35–45°C) & giới hạn % sạc
+# Khi TẮT màn hình + KHÔNG cắm sạc + pin đang mát (Cấp 0): TẠM DỪNG hoàn toàn việc đọc cảm biến nhiệt độ!
 check_thermal_and_charge_zero_fork() {
     [ "$BAT_OPT_ENABLED" = "1" ] || return 0
 
-    bdir="/sys/class/power_supply/battery"
-    bst=""
-    [ -r "$bdir/status" ] && read -r bst < "$bdir/status" 2>/dev/null || bst=""
+    read_charging_flag_zero_fork
 
-    # 1. Kiểm tra giới hạn % sạc nếu đang cắm sạc
-    if [ "$BAT_CHARGE_LIMIT_ENABLED" = "1" ]; then
-        case "$bst" in
-            Charging|Full|"Not charging")
-                sh "$MODDIR/bin/battery.sh" check-charge >/dev/null 2>&1 || true
-                ;;
-        esac
+    # 1. Giới hạn % sạc bảo vệ pin chai (chỉ chạy khi đang cắm sạc)
+    if [ "$BAT_CHARGE_LIMIT_ENABLED" = "1" ] && [ "$BAT_CHG_STATE" = "1" ]; then
+        sh "$MODDIR/bin/battery.sh" check-charge >/dev/null 2>&1 || true
     fi
 
-    # 2. Kiểm tra Thermal Guard 4 cấp (<38°C) bằng 0-fork read /sys/class/power_supply/battery/temp
-    if [ "$BAT_THERMAL_GUARD" = "1" ] && [ -r "$bdir/temp" ]; then
-        read -r t_now < "$bdir/temp" 2>/dev/null || t_now=0
-        case "$t_now" in ''|*[!0-9-]*) t_now=0 ;; esac
+    # 2. Thermal Guard 4 cấp
+    [ "$BAT_THERMAL_GUARD" = "1" ] || return 0
 
-        target_t=$((BAT_MAX_TEMP_C * 10))
-        lvl1_on=$((target_t - 25))
-        lvl1_off=$((target_t - 32))
-        lvl2_on=$((target_t - 15))
-        lvl2_off=$((target_t - 23))
-        lvl3_on=$((target_t - 5))
-        lvl3_off=$((target_t - 13))
-        lvl4_on=$((target_t + 12))
-        lvl4_off=$((target_t - 2))
+    cur_lvl=0
+    [ -r "$THERMAL_STATE_FILE" ] && read -r cur_lvl < "$THERMAL_STATE_FILE" 2>/dev/null || cur_lvl=0
+    case "$cur_lvl" in 0|1|2|3|4) ;; *) cur_lvl=0 ;; esac
 
+    # Tiết kiệm pin tối đa: tắt màn + không sạc + đang mát (Cấp 0) + không phát Hotspot -> KHÔNG đọc cảm biến nhiệt!
+    if [ "$BAT_CHG_STATE" != "1" ] && [ "$cur_lvl" -eq 0 ] && [ "$last_state" != "active" ]; then
+        if [ -n "$BACKLIGHT_NODE" ] && ! is_screen_on; then
+            return 0
+        fi
+    fi
+
+    [ -r /sys/class/power_supply/battery/temp ] || return 0
+    read -r t_now < /sys/class/power_supply/battery/temp 2>/dev/null || t_now=0
+    case "$t_now" in ''|*[!0-9-]*) t_now=0 ;; esac
+
+    hs_chg=0
+    if [ "$HOTSPOT_COOL_MODE" = "1" ] && [ "$BAT_CHG_STATE" = "1" ] && [ -f "$HOTSPOT_ACTIVE_FLAG" ]; then
+        hs_chg=1
+    fi
+
+    compute_thermal_thresholds "$BAT_MAX_TEMP_T" "$hs_chg"
+    eval_thermal_level "$t_now" "$cur_lvl"
+
+    if [ "$TH_NEXT_LVL" != "$cur_lvl" ]; then
+        sh "$MODDIR/bin/battery.sh" thermal-step >/dev/null 2>&1 || true
+    fi
+}
+
+# Cập nhật chu kỳ bộ hẹn giờ thích ứng (0-fork): 10s khi đang dùng/sạc/phát Wi-Fi; 60s khi tắt màn + không sạc
+update_ticker_interval() {
+    next_tick=60
+    if [ "$last_state" = "active" ]; then
+        next_tick="${POLL_INTERVAL:-10}"
+    else
+        read_charging_flag_zero_fork
         cur_lvl=0
         [ -r "$THERMAL_STATE_FILE" ] && read -r cur_lvl < "$THERMAL_STATE_FILE" 2>/dev/null || cur_lvl=0
-        case "$cur_lvl" in 0|1|2|3|4) ;; *) cur_lvl=0 ;; esac
-
-        next_lvl="$cur_lvl"
-        if [ "$t_now" -ge "$lvl4_on" ]; then
-            next_lvl=4
-        elif [ "$t_now" -ge "$lvl3_on" ]; then
-            if [ "$cur_lvl" -eq 4 ] && [ "$t_now" -gt "$lvl4_off" ]; then next_lvl=4; else next_lvl=3; fi
-        elif [ "$t_now" -ge "$lvl2_on" ]; then
-            if [ "$cur_lvl" -ge 3 ] && [ "$t_now" -gt "$lvl3_off" ]; then next_lvl=3; else next_lvl=2; fi
-        elif [ "$t_now" -ge "$lvl1_on" ]; then
-            if [ "$cur_lvl" -ge 2 ] && [ "$t_now" -gt "$lvl2_off" ]; then next_lvl=2; else next_lvl=1; fi
+        if [ "$BAT_CHG_STATE" = "1" ] || [ "$cur_lvl" -ge 1 ] 2>/dev/null; then
+            next_tick=10
+        elif [ -n "$BACKLIGHT_NODE" ] && is_screen_on; then
+            next_tick=10
+        elif [ -z "$BACKLIGHT_NODE" ]; then
+            next_tick=20
         else
-            if [ "$cur_lvl" -eq 4 ] && [ "$t_now" -gt "$lvl4_off" ]; then next_lvl=4
-            elif [ "$cur_lvl" -ge 3 ] && [ "$t_now" -gt "$lvl3_off" ]; then next_lvl=3
-            elif [ "$cur_lvl" -ge 2 ] && [ "$t_now" -gt "$lvl2_off" ]; then next_lvl=2
-            elif [ "$cur_lvl" -ge 1 ] && [ "$t_now" -gt "$lvl1_off" ]; then next_lvl=1
-            else next_lvl=0
+            next_tick=60
+        fi
+    fi
+
+    if [ "$next_tick" != "$last_tick_val" ]; then
+        printf '%s\n' "$next_tick" > "$TICK_FILE" 2>/dev/null
+        last_tick_val="$next_tick"
+    fi
+}
+
+# Kiểm tra sức khỏe dnsmasq :5354 (0-fork kill -0) + Fail-open an toàn nếu chết
+check_dnsmasq_health() {
+    [ "$ENABLED" = "1" ] || return 0
+    if [ "$ADBLOCK_LOCAL_ENABLED" = "1" ] || [ -f "$LOCAL_DNS_FLAG" ]; then
+        if is_dnsmasq_running; then
+            DNS_RETRY_DONE=0
+        else
+            if [ "$DNS_RETRY_DONE" = "0" ]; then
+                DNS_RETRY_DONE=1
+                log_msg "Phát hiện dnsmasq :5354 ngừng chạy -> thử khởi động lại 1 lần."
+                sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1 || true
+                if ! is_dnsmasq_running && [ -f "$LOCAL_DNS_FLAG" ]; then
+                    sh "$MODDIR/bin/engine.sh" fail-open-dns >/dev/null 2>&1 || true
+                fi
+            elif [ -f "$LOCAL_DNS_FLAG" ]; then
+                sh "$MODDIR/bin/engine.sh" fail-open-dns >/dev/null 2>&1 || true
             fi
         fi
-
-        if [ "$next_lvl" != "$cur_lvl" ]; then
-            sh "$MODDIR/bin/battery.sh" thermal-step >/dev/null 2>&1 || true
-        fi
     fi
 }
 
-# Kiểm tra nhanh (0-fork): cần theo dõi nhiệt độ sát (10s) khi đang sạc, pin ấm/đang hạ nhiệt, hoặc màn hình đang SÁNG
-needs_active_thermal_watch() {
-    [ "$BAT_OPT_ENABLED" = "1" ] || return 1
-    bdir="/sys/class/power_supply/battery"
-    if [ "$BAT_THERMAL_GUARD" = "1" ] || [ "$BAT_CHARGE_LIMIT_ENABLED" = "1" ]; then
-        if [ -r "$bdir/status" ]; then
-            read -r bst < "$bdir/status" 2>/dev/null || bst=""
-            case "$bst" in
-                Charging|"Not charging") return 0 ;;
-            esac
-        fi
-    fi
-    if [ "$BAT_THERMAL_GUARD" = "1" ]; then
-        cur_lvl=0
-        [ -r "$THERMAL_STATE_FILE" ] && read -r cur_lvl < "$THERMAL_STATE_FILE" 2>/dev/null || cur_lvl=0
-        [ "$cur_lvl" -ge 1 ] 2>/dev/null && return 0
-        if [ -r "$bdir/temp" ]; then
-            read -r t_now < "$bdir/temp" 2>/dev/null || t_now=0
-            warn_t=$((BAT_MAX_TEMP_C * 10 - 28))
-            [ "$t_now" -ge "$warn_t" ] 2>/dev/null && return 0
-        fi
-        # Khi màn hình đang SÁNG (xem video, chơi game, dùng 5G không bật Hotspot): theo dõi 0-fork mỗi 10s
-        if [ -n "$BACKLIGHT_NODE" ] && is_screen_on; then
-            return 0
-        fi
-    fi
-    return 1
-}
-
-wait_idle_event() {
-    # Đang sạc, pin đang ấm, hoặc màn hình đang sáng: sleep 10s (0-fork check, 0.00% CPU) để giữ nhiệt độ < 38°C mọi lúc!
-    if needs_active_thermal_watch; then
-        sleep 10
-        return 0
-    fi
-
-    # Khi màn hình TẮT + không sạc + pin mát + không bật Hotspot: ngủ sâu qua kernel netlink (0% CPU, Doze tối đa)
-    if [ "$CAP_IP_MONITOR" = "1" ]; then
-        fifo="$DATA_DIR/.mon.$$.fifo"
-        rm -f "$fifo" 2>/dev/null
-        if mkfifo "$fifo" 2>/dev/null; then
-            ip -o monitor link >"$fifo" 2>/dev/null &
-            MON_PID="$!"
-            timer_pid=""
-            if [ "$BAT_OPT_ENABLED" = "1" ] && { [ "$BAT_THERMAL_GUARD" = "1" ] || [ "$BAT_SCREEN_OFF_SLEEP" = "1" ]; }; then
-                ( sleep 30; kill "$MON_PID" 2>/dev/null ) &
-                timer_pid="$!"
-            fi
-            while IFS= read -r ev_line; do
-                case "$ev_line" in
-                    *" ap"*|*" swlan"*|*" softap"*|*" wlan1"*|*" wlan2"*|*" wlan3"*|*" rndis"*|*" ncm"*)
-                        break
-                        ;;
-                esac
-            done < "$fifo"
-            [ -n "$timer_pid" ] && kill "$timer_pid" 2>/dev/null
-            stop_netlink_wait
-            rm -f "$fifo" 2>/dev/null
-            sleep 1
-            return 0
-        fi
-    fi
-    sleep 20
-}
-
-while true; do
-    reload_config_if_changed
-    check_screen_sleep_zero_fork
-    check_thermal_and_charge_zero_fork
+reconcile_network_state() {
+    ev_reason="${1:-tick}"
 
     if [ "$ENABLED" != "1" ]; then
         if [ "$last_state" != "disabled" ]; then
-            sh "$MODDIR/bin/engine.sh" clear >/dev/null 2>&1
+            sh "$MODDIR/bin/engine.sh" clear-all >/dev/null 2>&1 || true
             update_module_prop_status inactive
             last_state="disabled"
             last_iface=""
             last_clients_fp=""
             fail_streak=0
         fi
-        if needs_active_thermal_watch; then
-            sleep 10
-        else
-            sleep 30
-        fi
-        continue
+        return 0
     fi
 
     cur_iface="$(detect_hotspot_iface 2>/dev/null || true)"
@@ -259,35 +260,41 @@ while true; do
     if [ -n "$cur_iface" ]; then
         if [ "$last_state" != "active" ] || [ "$cur_iface" != "$last_iface" ]; then
             log_msg "Phát hiện Wi-Fi Hotspot hoạt động trên giao diện: $cur_iface"
-            sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+            sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1 || true
             last_state="active"
             last_iface="$cur_iface"
             last_clients_fp="$(clients_fingerprint "$cur_iface")"
             fail_streak=0
-            last_client_reload="$(date '+%s' 2>/dev/null || echo 0)"
+            uptime_sec
+            last_client_reload="$UP_NOW"
+            last_verify_up="$UP_NOW"
         else
             need_reapply=0
-            if ! sh "$MODDIR/bin/engine.sh" verify >/dev/null 2>&1; then
-                fail_streak=$((fail_streak + 1))
-                if [ "$fail_streak" -le 2 ]; then
-                    log_msg "Phát hiện quy tắc bị hệ thống làm mới (lần $fail_streak) -> nạp lại trên $cur_iface"
-                    need_reapply=1
+            uptime_sec
+            # Chỉ kiểm tra verify định kỳ >= 20s hoặc khi có reload/link event để tiết kiệm CPU
+            if [ "$ev_reason" = "reload" ] || [ $((UP_NOW - last_verify_up)) -ge 20 ]; then
+                last_verify_up="$UP_NOW"
+                if ! sh "$MODDIR/bin/engine.sh" verify >/dev/null 2>&1; then
+                    fail_streak=$((fail_streak + 1))
+                    if [ "$fail_streak" -le 2 ]; then
+                        log_msg "Quy tắc bị hệ thống làm mới (lần $fail_streak) -> nạp lại trên $cur_iface"
+                        need_reapply=1
+                    else
+                        fail_streak=0
+                    fi
                 else
-                    log_msg "Cảnh báo: verify lặp lại ($fail_streak lần) -> tạm giãn 60s để tránh hao pin"
-                    sleep 60
                     fail_streak=0
-                    continue
                 fi
-            else
-                fail_streak=0
-                if [ "$SPEED_LIMIT_SCOPE" = "per_device" ] || [ -n "$CLIENT_LIMITS" ] || [ -n "$WHITELIST_MACS" ] || [ -n "$BLOCKED_MACS" ]; then
+            fi
+
+            if [ "$need_reapply" = "0" ] && { [ "$SPEED_LIMIT_SCOPE" = "per_device" ] || [ -n "$CLIENT_LIMITS" ] || [ -n "$WHITELIST_MACS" ] || [ -n "$BLOCKED_MACS" ]; }; then
+                if [ "$ev_reason" = "neigh" ] || [ "$ev_reason" = "tick" ]; then
                     cur_fp="$(clients_fingerprint "$cur_iface")"
                     if [ "$cur_fp" != "$last_clients_fp" ]; then
-                        now_ts="$(date '+%s' 2>/dev/null || echo 0)"
-                        if [ $((now_ts - last_client_reload)) -ge 15 ]; then
-                            log_msg "Phát hiện thiết bị kết nối thay đổi -> cập nhật quy tắc từng thiết bị trên $cur_iface"
+                        if [ $((UP_NOW - last_client_reload)) -ge 15 ]; then
+                            log_msg "Thiết bị kết nối Hotspot thay đổi -> cập nhật nhánh tc HTB trên $cur_iface"
                             need_reapply=1
-                            last_client_reload="$now_ts"
+                            last_client_reload="$UP_NOW"
                         fi
                         last_clients_fp="$cur_fp"
                     fi
@@ -295,24 +302,118 @@ while true; do
             fi
 
             if [ "$need_reapply" = "1" ]; then
-                sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+                sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1 || true
             fi
         fi
-
-        sleep "$POLL_INTERVAL"
     else
         if [ "$last_state" = "active" ]; then
-            log_msg "Wi-Fi Hotspot đã tắt ($last_iface) -> dọn quy tắc và khôi phục hệ thống."
-            sh "$MODDIR/bin/engine.sh" clear >/dev/null 2>&1
+            log_msg "Wi-Fi Hotspot đã tắt ($last_iface) -> dọn quy tắc Hotspot & tắt Cool Mode."
+            sh "$MODDIR/bin/engine.sh" clear >/dev/null 2>&1 || true
             last_state="idle"
             last_iface=""
             last_clients_fp=""
             fail_streak=0
         elif [ "$last_state" != "idle" ]; then
+            sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1 || true
             update_module_prop_status ready
             last_state="idle"
         fi
-
-        wait_idle_event
     fi
-done
+}
+
+# Khởi tạo trạng thái ngay khi khởi động
+check_screen_sleep_zero_fork
+check_thermal_and_charge_zero_fork
+reconcile_network_state init
+update_ticker_interval
+
+# Khởi tạo FIFO hướng sự kiện duy nhất
+rm -f "$EVENT_FIFO" 2>/dev/null
+if mkfifo "$EVENT_FIFO" 2>/dev/null; then
+    exec 3<>"$EVENT_FIFO"
+
+    # Producer 1: Netlink ip monitor link neigh (ngủ hoàn toàn trong kernel, 0% CPU)
+    if [ "$CAP_IP_MONITOR" = "1" ]; then
+        (
+            ip -o monitor link neigh 2>/dev/null | while IFS= read -r mline; do
+                case "$mline" in
+                    *" ap"*|*" swlan"*|*" softap"*|*" wlan1"*|*" wlan2"*|*" wlan3"*|*" rndis"*|*" ncm"*)
+                        printf 'NET %s\n' "$mline"
+                        ;;
+                esac
+            done
+        ) >&3 2>/dev/null &
+        IPMON_PID="$!"
+    fi
+
+    # Producer 2: inotifyd theo dõi thay đổi cấu hình từ WebUI/CLI (0% CPU)
+    if [ "$CAP_INOTIFYD" = "1" ]; then
+        ino_cmd="$(find_inotifyd_cmd 2>/dev/null || true)"
+        if [ -n "$ino_cmd" ]; then
+            # shellcheck disable=SC2086
+            $ino_cmd - "$RELOAD_FLAG":w 2>/dev/null | while IFS= read -r _; do
+                printf 'RELOAD\n'
+            done >&3 2>/dev/null &
+            INOTIFY_PID="$!"
+        fi
+    fi
+
+    # Producer 3: Bộ hẹn giờ thích ứng (đọc chu kỳ bằng builtin read, không poll sleep 1/2)
+    (
+        while true; do
+            sec=10
+            [ -r "$TICK_FILE" ] && read -r sec < "$TICK_FILE" 2>/dev/null || sec=10
+            case "$sec" in ''|*[!0-9]*) sec=10 ;; esac
+            [ "$sec" -lt 5 ] && sec=5
+            sleep "$sec"
+            printf 'TICK\n'
+        done
+    ) >&3 2>/dev/null &
+    TICK_PID="$!"
+
+    # Vòng lặp hướng sự kiện chính (block trên read <&3 -> 0% CPU khi nhàn rỗi!)
+    while IFS= read -r ev_msg <&3; do
+        case "$ev_msg" in
+            RELOAD*)
+                reload_config_if_changed || true
+                check_screen_sleep_zero_fork
+                check_thermal_and_charge_zero_fork
+                reconcile_network_state reload
+                update_ticker_interval
+                ;;
+            NET*)
+                reload_config_if_changed || true
+                case "$ev_msg" in
+                    *" lladdr "*|*" REACHABLE"*|*" STALE"*|*" DELAY"*|*" PROBE"*|*" FAILED"*)
+                        reconcile_network_state neigh
+                        ;;
+                    *)
+                        reconcile_network_state link
+                        ;;
+                esac
+                update_ticker_interval
+                ;;
+            TICK*)
+                reload_config_if_changed || true
+                check_screen_sleep_zero_fork
+                check_thermal_and_charge_zero_fork
+                check_dnsmasq_health
+                reconcile_network_state tick
+                update_ticker_interval
+                ;;
+        esac
+    done
+else
+    # Fallback tối giản nếu môi trường không cho tạo FIFO
+    while true; do
+        reload_config_if_changed || true
+        check_screen_sleep_zero_fork
+        check_thermal_and_charge_zero_fork
+        check_dnsmasq_health
+        reconcile_network_state tick
+        update_ticker_interval
+        sleep "${last_tick_val:-10}"
+    done
+fi
+
+cleanup

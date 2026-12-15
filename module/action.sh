@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# Hotspot Guard - KernelSU Action Button Script
-# Nhấn nút Action trong KernelSU Manager để bật/tắt nhanh bảo vệ Hotspot
+# H&B (Hotspot and Battery manager) v2.0.0 - KernelSU Action Button Script
+# Nhấn nút Action trong KernelSU Manager để bật/tắt nhanh H&B
 
 MODDIR="${0%/*}"
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
@@ -12,19 +12,19 @@ load_config
 if [ "$ENABLED" = "1" ]; then
     ENABLED="0"
     save_config_kv "ENABLED" "0"
-    sh "$MODDIR/bin/engine.sh" clear >/dev/null 2>&1
-    echo "Hotspot Guard: ĐÃ TẮT"
-    echo "Đã gỡ toàn bộ giới hạn tốc độ và bộ lọc ứng dụng."
+    sh "$MODDIR/bin/engine.sh" clear-all >/dev/null 2>&1
+    echo "H&B (Hotspot and Battery manager): ĐÃ TẮT"
+    echo "Đã gỡ toàn bộ quy tắc giới hạn tốc độ, chặn ứng dụng và AdBlock 24/7."
 else
     ENABLED="1"
     save_config_kv "ENABLED" "1"
     sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
-    IFACE="$(detect_hotspot_iface)"
-    echo "Hotspot Guard: ĐÃ BẬT"
+    IFACE="$(detect_hotspot_iface 2>/dev/null || true)"
+    echo "H&B (Hotspot and Battery manager): ĐÃ BẬT"
     if [ -n "$IFACE" ]; then
         echo "Hotspot đang phát trên giao diện: $IFACE"
     else
-        echo "Đang chờ bật phát Wi-Fi Hotspot (tự động áp dụng khi phát)."
+        echo "Đang chờ bật phát Wi-Fi Hotspot (AdBlock 24/7 & Thermal Guard vẫn hoạt động nền)."
     fi
     if [ "$SPEED_LIMIT_ENABLED" = "1" ]; then
         scope_txt="chia chung tổng"
@@ -36,4 +36,4 @@ else
 fi
 
 echo ""
-echo "Mở 'Open WebUI' để cấu hình chi tiết tốc độ, ứng dụng và thiết bị."
+echo "Mở 'Open WebUI' để quản lý thiết bị, chặn quảng cáo 24/7 & giới hạn nhiệt độ (35–45°C)."
