@@ -26,7 +26,7 @@ DNSMASQ_PORT="5354"
 HOSTS_FILE="${HSG_HOSTS_FILE:-/system/etc/hosts}"
 ADBLOCK_BASE_FILE="${MODDIR:-/data/adb/modules/hotspot_guard}/bin/adblock_base.conf"
 LOCK_DIR="$DATA_DIR/.lock"
-HSG_VERSION="2.0.2"
+HSG_VERSION="2.0.3"
 
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
 

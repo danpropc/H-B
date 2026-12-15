@@ -248,7 +248,7 @@ STRICT_OUT="$(HSG_DRY_RUN=1 HSG_MOCK_PRIVATE_DNS=hostname HSG_DATA_DIR="$HSG_DAT
 ! printf '%s\n' "$STRICT_OUT" | grep -q -- "-t nat -A HSG_LOCAL_DNS" || fail "Strict Private DNS mode must skip local NAT OUTPUT redirect!"
 pass "24/7 Local AdBlock, Private DNS guard, Fast-Path & instant tc class change verified"
 
-echo "=== 6. CLI JSON API v2.0.2 tests (aliases, adblock-domain, async apply & status) ==="
+echo "=== 6. CLI JSON API v2.0.3 tests (aliases, adblock-domain, async apply & status) ==="
 B64_ALIAS="$(printf 'Laptop làm việc' | base64 | tr -d '\n')"
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" alias set dc:a6:32:44:55:66 "$B64_ALIAS" >/dev/null
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" adblock-domain add promo.badsite.com >/dev/null
@@ -268,7 +268,7 @@ STATUS_JSON="$(HSG_MOCK_PRIVATE_DNS=opportunistic HSG_FORCE_IFACE=ap0 HSG_MOCK_C
 printf '%s' "$STATUS_JSON" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
-assert d['version'] == '2.0.2', d['version']
+assert d['version'] == '2.0.3', d['version']
 assert d['brand'] == 'H&B', d['brand']
 assert 'applying' in d and isinstance(d['applying'], bool), d
 assert d['base_adblock_count'] >= 120
@@ -288,7 +288,7 @@ assert d['battery']['capacity'] == 82
 assert d['battery']['temp_c'] == 32.5
 assert d['battery']['current_ma'] == -240
 assert d['battery']['voltage_mv'] == 3950
-" || fail "Invalid v2.0.2 status JSON: $STATUS_JSON"
+" || fail "Invalid v2.0.3 status JSON: $STATUS_JSON"
 
 # Test new no-terminal CLI endpoints (dns-test, inspect, sync-adblock, set-private-dns, refresh-caps, thermal-step, migrate-legacy)
 DNS_TEST_JSON="$(HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" HSG_HOSTS_FILE="$HSG_HOSTS_FILE" sh "$MOD_DIR/bin/cli.sh" dns-test doubleclick.net)"
@@ -319,11 +319,52 @@ if command -v ip >/dev/null 2>&1; then
     HSG_NO_CAPS_CACHE=1 check_capabilities
     [ "$CAP_IP_MONITOR" = "1" ] || fail "CAP_IP_MONITOR should be 1 when ip monitor is available (got $CAP_IP_MONITOR)"
 fi
-pass "cli.sh v2.0.2 JSON API, async worker, 0-fork battery telemetry & CAP_IP_MONITOR verified"
 
-echo "=== 7. Build & verify flashable KernelSU H&B v2.0.2 ZIP ==="
+# Regression test: daemon.sh MUST survive SIGUSR1 (EINTR on FIFO read) and ignore SIGHUP/SIGPIPE
+grep -q "trap '' HUP PIPE" "$MOD_DIR/bin/daemon.sh" || fail "daemon.sh missing HUP/PIPE ignore trap"
+! grep -q "while IFS= read -r ev_msg <&3; do" "$MOD_DIR/bin/daemon.sh" || fail "daemon.sh still has EINTR-vulnerable while read loop!"
+SIG_FIFO="$HSG_DATA_DIR/sig_test.fifo"
+SIG_OUT="$HSG_DATA_DIR/sig_test.out"
+mkfifo "$SIG_FIFO"
+sh -c '
+    STOP_DAEMON=0
+    exec 3<>"$1"
+    trap "" HUP PIPE
+    trap "STOP_DAEMON=1; printf \"STOP\n\" >&3 2>/dev/null || true" INT TERM
+    trap "printf \"RELOAD\n\" >&3 2>/dev/null || true" USR1
+    cnt=0
+    while [ "$STOP_DAEMON" = "0" ]; do
+        ev=""
+        if ! IFS= read -r ev <&3; then
+            [ "$STOP_DAEMON" = "1" ] && break
+            continue
+        fi
+        [ "$STOP_DAEMON" = "1" ] && break
+        case "$ev" in
+            STOP*) break ;;
+            RELOAD*) cnt=$((cnt + 1)) ;;
+        esac
+    done
+    printf "%s\n" "$cnt" > "$2"
+' _ "$SIG_FIFO" "$SIG_OUT" &
+SIG_PID="$!"
+sleep 0.2
+kill -USR1 "$SIG_PID" 2>/dev/null || true
+sleep 0.2
+kill -0 "$SIG_PID" 2>/dev/null || fail "Daemon FIFO loop died on first SIGUSR1 (EINTR bug)!"
+kill -USR1 "$SIG_PID" 2>/dev/null || true
+sleep 0.2
+kill -0 "$SIG_PID" 2>/dev/null || fail "Daemon FIFO loop died on second SIGUSR1 (EINTR bug)!"
+kill -TERM "$SIG_PID" 2>/dev/null || true
+wait "$SIG_PID" 2>/dev/null || true
+SIG_CNT="$(cat "$SIG_OUT" 2>/dev/null || echo 0)"
+[ "$SIG_CNT" = "2" ] || fail "Expected 2 RELOAD events processed across SIGUSR1, got: $SIG_CNT"
+
+pass "cli.sh v2.0.3 JSON API, async worker, 0-fork battery telemetry, CAP_IP_MONITOR & daemon SIGUSR1 survival verified"
+
+echo "=== 7. Build & verify flashable KernelSU H&B v2.0.3 ZIP ==="
 sh "$ROOT_DIR/build.sh"
-ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.2.zip"
+ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.3.zip"
 [ -f "$ZIP_FILE" ] || fail "ZIP file not generated: $ZIP_FILE"
 unzip -t "$ZIP_FILE" >/dev/null || fail "ZIP integrity check failed"
 ZIP_LIST="$(unzip -Z1 "$ZIP_FILE")"
@@ -331,7 +372,7 @@ for req in module.prop customize.sh service.sh action.sh uninstall.sh system/bin
     printf '%s\n' "$ZIP_LIST" | grep -qx "$req" || fail "Missing required entry in ZIP: $req"
 done
 ! grep -rn "$(printf '\r')" "$MOD_DIR" || fail "Found CRLF line endings in module files"
-pass "Flashable KernelSU H&B v2.0.2 ZIP archive structure, integrity & LF line endings verified!"
+pass "Flashable KernelSU H&B v2.0.3 ZIP archive structure, integrity & LF line endings verified!"
 
 echo ""
-echo "ALL H&B v2.0.2 TESTS PASSED SUCCESSFULLY!"
+echo "ALL H&B v2.0.3 TESTS PASSED SUCCESSFULLY!"

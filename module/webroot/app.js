@@ -676,7 +676,7 @@
   function renderDashboardAndSettings() {
     if (!serverData || !draftConfig) return;
 
-    $('versionLabel').textContent = `Hotspot and Battery manager • v${serverData.version || '2.0.2'}`;
+    $('versionLabel').textContent = `Hotspot and Battery manager • v${serverData.version || '2.0.3'}`;
     $('cfgEnabled').checked = Number(draftConfig.ENABLED) === 1;
 
     const pHotspot = $('pillHotspot');
@@ -2011,7 +2011,7 @@
 
     if ($('btnResetConfig')) {
       $('btnResetConfig').addEventListener('click', async () => {
-        if (!window.confirm('Đặt lại toàn bộ cấu hình H&B về mặc định v2.0.2? (Tên gợi nhớ thiết bị vẫn được giữ lại)')) {
+        if (!window.confirm('Đặt lại toàn bộ cấu hình H&B về mặc định v2.0.3? (Tên gợi nhớ thiết bị vẫn được giữ lại)')) {
           return;
         }
         await window.KsuBridge.exec(`${CLI} reset-config`);

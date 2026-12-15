@@ -52,6 +52,7 @@ uptime_sec() {
     fi
 }
 
+STOP_DAEMON=0
 cleanup() {
     [ -n "$IPMON_PID" ] && kill "$IPMON_PID" 2>/dev/null || true
     [ -n "$INOTIFY_PID" ] && kill "$INOTIFY_PID" 2>/dev/null || true
@@ -61,7 +62,8 @@ cleanup() {
     rm -f "$EVENT_FIFO" "$TICK_FILE" "$PID_FILE" "$CFG_STAMP" 2>/dev/null
     exit 0
 }
-trap cleanup INT TERM
+trap '' HUP PIPE
+trap 'STOP_DAEMON=1; printf "STOP\n" >&3 2>/dev/null || true' INT TERM
 trap 'printf "RELOAD\n" >&3 2>/dev/null || true' USR1
 
 load_config
@@ -372,8 +374,18 @@ if mkfifo "$EVENT_FIFO" 2>/dev/null; then
     TICK_PID="$!"
 
     # Vòng lặp hướng sự kiện chính (block trên read <&3 -> 0% CPU khi nhàn rỗi!)
-    while IFS= read -r ev_msg <&3; do
+    # Lưu ý: khi SIGUSR1 ngắt read (EINTR), read trả mã khác 0 -> phải continue thay vì thoát vòng lặp!
+    while [ "$STOP_DAEMON" = "0" ]; do
+        ev_msg=""
+        if ! IFS= read -r ev_msg <&3; then
+            [ "$STOP_DAEMON" = "1" ] && break
+            continue
+        fi
+        [ "$STOP_DAEMON" = "1" ] && break
         case "$ev_msg" in
+            STOP*)
+                break
+                ;;
             RELOAD*)
                 reload_config_if_changed || true
                 check_screen_sleep_zero_fork
@@ -405,7 +417,7 @@ if mkfifo "$EVENT_FIFO" 2>/dev/null; then
     done
 else
     # Fallback tối giản nếu môi trường không cho tạo FIFO
-    while true; do
+    while [ "$STOP_DAEMON" = "0" ]; do
         reload_config_if_changed || true
         check_screen_sleep_zero_fork
         check_thermal_and_charge_zero_fork

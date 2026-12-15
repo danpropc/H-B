@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# H&B (Hotspot and Battery manager) v2.0.2 - KernelSU / APatch / Magisk Installer Script
+# H&B (Hotspot and Battery manager) v2.0.3 - KernelSU / APatch / Magisk Installer Script
 
 SKIPUNZIP=0
 
 ui_print "================================================"
-ui_print "  H&B — Hotspot and Battery manager v2.0.2      "
+ui_print "  H&B — Hotspot and Battery manager v2.0.3      "
 ui_print "  ColorOS 15 Safe • 120Hz Preserved • 24/7 Ads  "
 ui_print "================================================"
 
