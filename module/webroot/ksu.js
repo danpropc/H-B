@@ -78,7 +78,7 @@
   // Browser Preview Mock Backend (chỉ kích hoạt khi mở ngoài KernelSU WebView)
   // =========================================================================
   const mockState = {
-    version: '2.0.0',
+    version: '2.0.1',
     brand: 'H&B',
     daemon_running: true,
     daemon_mode: 'event_driven',
@@ -248,7 +248,11 @@
   function mockExec(command) {
     return new Promise((resolve) => {
       setTimeout(() => {
-        if (command.includes('cli.sh status')) {
+        const m = String(command || '').match(/cli\.sh["']?\s+(\S+)(?:\s+(.*))?$/);
+        const subCmd = m ? m[1] : '';
+        const argStr = m && m[2] ? m[2].trim() : '';
+
+        if (subCmd === 'status') {
           const now = Math.floor(Date.now() / 1000);
           const dt = Math.max(1, now - mockState.stats.ts);
           const dlCap = mockState.config.SPEED_LIMIT_ENABLED && mockState.config.DOWNLOAD_KBPS > 0
@@ -271,8 +275,8 @@
           resolve({ errno: 0, stdout: JSON.stringify(mockState), stderr: '' });
           return;
         }
-        if (command.includes('cli.sh save-config ')) {
-          const b64 = command.split('cli.sh save-config ')[1].trim().replace(/^['"]|['"]$/g, '');
+        if (subCmd === 'save-config') {
+          const b64 = argStr.replace(/^['"]|['"]$/g, '');
           try {
             const txt = decodeBase64Utf8(b64);
             txt.split('\n').forEach((line) => {
@@ -294,8 +298,8 @@
           }
           return;
         }
-        if (command.includes('cli.sh alias ')) {
-          const parts = command.split('cli.sh alias ')[1].trim().split(/\s+/);
+        if (subCmd === 'alias') {
+          const parts = argStr.split(/\s+/);
           const sub = parts[0];
           const mac = (parts[1] || '').toLowerCase();
           if (sub === 'set' && parts[2]) {
@@ -313,8 +317,8 @@
           resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
           return;
         }
-        if (command.includes('cli.sh adblock-domain ')) {
-          const parts = command.split('cli.sh adblock-domain ')[1].trim().split(/\s+/);
+        if (subCmd === 'adblock-domain') {
+          const parts = argStr.split(/\s+/);
           const sub = parts[0];
           const dom = (parts[1] || '').toLowerCase();
           let en = (mockState.config.ADBLOCK_CUSTOM_DOMAINS || '').split(',').filter(Boolean);
@@ -340,8 +344,8 @@
           resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
           return;
         }
-        if (command.includes('cli.sh client-limit ')) {
-          const parts = command.split('cli.sh client-limit ')[1].trim().split(/\s+/);
+        if (subCmd === 'client-limit') {
+          const parts = argStr.split(/\s+/);
           const sub = parts[0];
           const mac = (parts[1] || '').toLowerCase();
           const map = parseClientLimitsMap(mockState.config.CLIENT_LIMITS);
@@ -362,8 +366,8 @@
           resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
           return;
         }
-        if (command.includes('cli.sh client ')) {
-          const parts = command.split('cli.sh client ')[1].trim().split(/\s+/);
+        if (subCmd === 'client') {
+          const parts = argStr.split(/\s+/);
           const act = parts[0];
           const mac = (parts[1] || '').toLowerCase();
           let blocked = (mockState.config.BLOCKED_MACS || '').split(',').filter(Boolean);
@@ -386,17 +390,107 @@
           resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
           return;
         }
-        if (command.includes('cli.sh logs')) {
+        if (subCmd === 'logs') {
           resolve({ errno: 0, stdout: mockState.logs.join('\n'), stderr: '' });
           return;
         }
-        if (command.includes('cli.sh clear-logs')) {
+        if (subCmd === 'clear-logs') {
           mockState.logs = ['[Preview] Đã xóa nhật ký.'];
           resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
           return;
         }
-        if (command.includes('cli.sh apply') || command.includes('cli.sh restart-daemon')) {
-          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã nạp lại quy tắc H&B.`);
+        if (subCmd === 'sync-adblock') {
+          syncMockClientFlags();
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã đồng bộ & khởi chạy lại AdBlock 24/7 (:5354).`);
+          resolve({ errno: 0, stdout: JSON.stringify({ ok: true, dnsmasq_running: mockState.dnsmasq_running, adblock_local_active: mockState.adblock_local_active, dnsmasq_err: '' }), stderr: '' });
+          return;
+        }
+        if (subCmd === 'set-private-dns') {
+          const mode = argStr.split(/\s+/)[0] || 'opportunistic';
+          mockState.private_dns_mode = mode;
+          mockState.private_dns_strict = false;
+          syncMockClientFlags();
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã chuyển Private DNS sang '${mode}'.`);
+          resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
+          return;
+        }
+        if (subCmd === 'dns-test') {
+          const dom = (argStr.split(/\s+/)[0] || 'doubleclick.net').toLowerCase();
+          const custom = (mockState.config.ADBLOCK_CUSTOM_DOMAINS || '').split(',').filter(Boolean);
+          const isBlocked = custom.includes(dom) || dom.includes('doubleclick') || dom.includes('ads') || dom.includes('adservice');
+          resolve({
+            errno: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              domain: dom,
+              in_list: isBlocked,
+              list_source: custom.includes(dom) ? 'dnsmasq.conf (tùy biến)' : isBlocked ? 'adblock_base.conf (tích hợp)' : '',
+              blocked_live: isBlocked && mockState.dnsmasq_running,
+              resolved: isBlocked && mockState.dnsmasq_running ? '0.0.0.0' : '93.184.216.34',
+              dnsmasq_running: mockState.dnsmasq_running,
+              adblock_local_active: mockState.adblock_local_active,
+              output: isBlocked ? `PING ${dom} (0.0.0.0): blocked by H&B AdBlock :5354` : `PING ${dom} (93.184.216.34): allowed`,
+            }),
+            stderr: '',
+          });
+          return;
+        }
+        if (subCmd === 'inspect') {
+          const sec = argStr || 'summary';
+          const samples = {
+            summary: `=== H&B v${mockState.version} — TỔNG HỢP HỆ THỐNG (Preview) ===\nTrạng thái   : ${mockState.config.ENABLED ? 'ĐANG BẬT' : 'ĐANG TẮT'}\nHotspot      : ${mockState.active_iface} (cấu hình: ${mockState.config.HOTSPOT_IFACE})\nDaemon       : ${mockState.daemon_running ? 'Đang chạy (mode=' + mockState.daemon_mode + ')' : 'Đã dừng'}\nAdBlock DNS  : ${mockState.dnsmasq_running ? 'Đang chạy (:5354, Local24/7=BẬT)' : 'Đang dừng'}\nThermal Guard: Max=${mockState.config.BAT_MAX_TEMP_C}°C | CoolHS=${mockState.config.HOTSPOT_COOL_MODE} | 120Hz=Giữ nguyên\nChu kỳ nền   : ${mockState.config.POLL_INTERVAL}s`,
+            iptables: '=== IPTABLES NAT OUTPUT & HSG_LOCAL_DNS ===\n-A OUTPUT -j HSG_LOCAL_DNS\n-A HSG_LOCAL_DNS -m owner --uid-owner 0 --gid-owner 3004 -j RETURN\n-A HSG_LOCAL_DNS -p udp --dport 53 -j REDIRECT --to-ports 5354\n\n=== IPTABLES FILTER HSG_FWD_IN (Fast-Path) ===\n-A HSG_FWD_IN -m conntrack --ctstate RELATED,ESTABLISHED -m connbytes --connbytes 6: --connbytes-dir original --connbytes-mode packets -j RETURN',
+            tc: `=== TRAFFIC CONTROL (tc HTB) ===\nGiao diện: ${mockState.active_iface}\nqdisc htb 1: root default 10\nclass htb 1:10 rate ${mockState.config.DOWNLOAD_KBPS}Kbit\nclass htb 1:101 rate 1024Kbit (9c:b6:d0:77:88:99)`,
+            dnsmasq: `=== ADBLOCK DNSMASQ (:5354) ===\nBinary      : /system/bin/dnsmasq\nPrivate DNS : ${mockState.private_dns_mode}\nTrạng thái  : ${mockState.dnsmasq_running ? 'ĐANG CHẠY' : 'KHÔNG CHẠY'}\nUpstream    : ${mockState.config.UPSTREAM_DNS}`,
+            battery: `=== PIN, NHIỆT ĐỘ & TẦN SỐ QUÉT (COLOROS 15) ===\nPin: ${mockState.battery.capacity}% | Nhiệt: ${mockState.battery.temp_c}°C | Cấp Thermal: ${mockState.battery.thermal_level}\npeak_refresh_rate : null (giữ 120Hz/LTPO)\nmin_refresh_rate  : null (giữ 120Hz/LTPO)`,
+          };
+          resolve({ errno: 0, stdout: samples[sec] || samples.summary, stderr: '' });
+          return;
+        }
+        if (subCmd === 'clear') {
+          mockState.rules_active = false;
+          mockState.dnsmasq_running = false;
+          mockState.adblock_local_active = false;
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã gỡ toàn bộ quy tắc mạng & AdBlock.`);
+          resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
+          return;
+        }
+        if (subCmd === 'stop-daemon') {
+          mockState.daemon_running = false;
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã dừng Daemon H&B.`);
+          resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
+          return;
+        }
+        if (subCmd === 'restart-daemon') {
+          mockState.daemon_running = true;
+          mockState.daemon_mode = 'event_driven';
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã khởi động lại Daemon H&B (event_driven).`);
+          resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
+          return;
+        }
+        if (subCmd === 'refresh-caps') {
+          mockState.daemon_mode = 'event_driven';
+          mockState.capabilities.device_config = 1;
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã quét lại tính năng kernel.`);
+          resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
+          return;
+        }
+        if (subCmd === 'reset-config') {
+          mockState.config.ENABLED = 1;
+          mockState.config.DOWNLOAD_KBPS = 5000;
+          mockState.config.UPLOAD_KBPS = 2000;
+          mockState.config.BAT_MAX_TEMP_C = 38;
+          mockState.config.POLL_INTERVAL = 10;
+          syncMockClientFlags();
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã đặt lại cấu hình mặc định H&B.`);
+          resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
+          return;
+        }
+        if (['apply', 'battery-apply', 'battery-restore', 'thermal-step', 'migrate-legacy'].includes(subCmd)) {
+          mockState.daemon_running = true;
+          mockState.rules_active = mockState.config.ENABLED === 1;
+          syncMockClientFlags();
+          mockState.logs.push(`[${new Date().toISOString().slice(0, 19).replace('T', ' ')}] Đã thực thi lệnh từ WebUI: ${subCmd}`);
           resolve({ errno: 0, stdout: '{"ok":true}', stderr: '' });
           return;
         }

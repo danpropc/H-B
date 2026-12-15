@@ -75,6 +75,23 @@ restore_tether_offload() {
     log_msg "Đã khôi phục tether_offload_disabled ($orig)."
 }
 
+kill_orphan_dnsmasq() {
+    [ "$DRY_RUN" = "1" ] && return 0
+    for pdir in /proc/[0-9]*; do
+        [ -r "$pdir/cmdline" ] || continue
+        pid="${pdir##*/}"
+        [ "$pid" = "$$" ] && continue
+        cmdline="$(tr '\0' ' ' < "$pdir/cmdline" 2>/dev/null || true)"
+        case "$cmdline" in
+            *dnsmasq*"$DNSMASQ_CONF_FILE"*)
+                kill "$pid" 2>/dev/null || true
+                sleep 0.2 2>/dev/null || sleep 1
+                kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+}
+
 stop_dnsmasq_proxy() {
     if [ -f "$DNSMASQ_PID_FILE" ]; then
         read -r dpid < "$DNSMASQ_PID_FILE" 2>/dev/null || dpid=""
@@ -85,6 +102,7 @@ stop_dnsmasq_proxy() {
         fi
         rm -f "$DNSMASQ_PID_FILE" "$DNSMASQ_GID_FILE" 2>/dev/null
     fi
+    kill_orphan_dnsmasq
     DNSMASQ_ACTIVE=0
     DNSMASQ_GID=0
 }
@@ -198,43 +216,46 @@ start_dnsmasq_proxy() {
     fi
 
     # Ưu tiên chạy với -u root -g net_raw (AID 3004) để iptables OUTPUT loại trừ chính xác tiến trình dnsmasq
+    # Ghi PID thật ($$) trước exec để tránh toybox setsid fork làm lệch PID $!
     started=0
     for args_mode in "net_raw" "root_only" "plain"; do
+        rm -f "$DNSMASQ_PID_FILE" 2>/dev/null
         case "$args_mode" in
             net_raw)
                 if command -v setsid >/dev/null 2>&1; then
-                    setsid "$dnsmasq_bin" -k -u root -g net_raw -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
+                    setsid sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$DNSMASQ_PID_FILE" "$dnsmasq_bin" -k -u root -g net_raw -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
                 else
-                    nohup "$dnsmasq_bin" -k -u root -g net_raw -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
+                    nohup sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$DNSMASQ_PID_FILE" "$dnsmasq_bin" -k -u root -g net_raw -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
                 fi
                 try_gid=3004
                 ;;
             root_only)
                 if command -v setsid >/dev/null 2>&1; then
-                    setsid "$dnsmasq_bin" -k -u root -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
+                    setsid sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$DNSMASQ_PID_FILE" "$dnsmasq_bin" -k -u root -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
                 else
-                    nohup "$dnsmasq_bin" -k -u root -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
+                    nohup sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$DNSMASQ_PID_FILE" "$dnsmasq_bin" -k -u root -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
                 fi
                 try_gid=0
                 ;;
             plain)
                 if command -v setsid >/dev/null 2>&1; then
-                    setsid "$dnsmasq_bin" -k -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
+                    setsid sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$DNSMASQ_PID_FILE" "$dnsmasq_bin" -k -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
                 else
-                    nohup "$dnsmasq_bin" -k -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
+                    nohup sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$DNSMASQ_PID_FILE" "$dnsmasq_bin" -k -C "$DNSMASQ_CONF_FILE" </dev/null >"$DNSMASQ_ERR_FILE" 2>&1 &
                 fi
                 try_gid=0
                 ;;
         esac
-        dpid="$!"
-        printf '%s\n' "$dpid" > "$DNSMASQ_PID_FILE"
-        sleep 0.4 2>/dev/null || sleep 1
-        if kill -0 "$dpid" 2>/dev/null; then
+        sleep 0.5 2>/dev/null || sleep 1
+        dpid=""
+        [ -r "$DNSMASQ_PID_FILE" ] && read -r dpid < "$DNSMASQ_PID_FILE" 2>/dev/null || dpid=""
+        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
             started=1
             DNSMASQ_GID="$try_gid"
             printf '%s\n' "$DNSMASQ_GID" > "$DNSMASQ_GID_FILE"
             break
         fi
+        kill_orphan_dnsmasq
     done
 
     if [ "$started" = "1" ]; then

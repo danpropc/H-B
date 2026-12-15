@@ -219,9 +219,40 @@
     return btoa(bin);
   }
 
+  let currentInspectSection = 'summary';
+
   function setDirty(flag) {
     dirty = flag;
     $('saveBar').classList.toggle('show', dirty);
+    document.body.classList.toggle('has-dirty', dirty);
+  }
+
+  async function copyTextToClipboard(text, okMsg) {
+    const val = String(text || '').trim();
+    if (!val) {
+      showToast('Không có nội dung để sao chép');
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+        showToast(okMsg || 'Đã sao chép vào bộ nhớ tạm');
+        return;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = val;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(okMsg || 'Đã sao chép vào bộ nhớ tạm');
+    } catch (_) {
+      showToast('Không thể sao chép trên WebView này');
+    }
   }
 
   function initTheme() {
@@ -238,17 +269,33 @@
     });
   }
 
-  function initTabs() {
+  function switchTab(target) {
     const btns = document.querySelectorAll('.nav-btn');
-    btns.forEach((btn) => {
+    btns.forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === target));
+    document.querySelectorAll('.tab-panel').forEach((p) => {
+      p.classList.toggle('active', p.id === `tab-${target}`);
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (target === 'devices') {
+      fetchLogs();
+    }
+  }
+
+  function initTabs() {
+    document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const target = btn.getAttribute('data-tab');
-        btns.forEach((b) => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('.tab-panel').forEach((p) => {
-          p.classList.toggle('active', p.id === `tab-${target}`);
-        });
-        if (target === 'devices') {
-          fetchLogs();
+        switchTab(btn.getAttribute('data-tab'));
+      });
+    });
+
+    document.querySelectorAll('[data-jump-tab]').forEach((el) => {
+      el.addEventListener('click', () => {
+        switchTab(el.getAttribute('data-jump-tab'));
+      });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          switchTab(el.getAttribute('data-jump-tab'));
         }
       });
     });
@@ -582,7 +629,7 @@
   function renderDashboardAndSettings() {
     if (!serverData || !draftConfig) return;
 
-    $('versionLabel').textContent = `Hotspot and Battery manager • v${serverData.version || '2.0.0'}`;
+    $('versionLabel').textContent = `Hotspot and Battery manager • v${serverData.version || '2.0.1'}`;
     $('cfgEnabled').checked = Number(draftConfig.ENABLED) === 1;
 
     const pHotspot = $('pillHotspot');
@@ -641,6 +688,15 @@
       if (serverData.dnsmasq_err) pAdblock.title = serverData.dnsmasq_err;
     }
 
+    const errBanner = $('dnsmasqErrBanner');
+    if (errBanner) {
+      const showDnsErr = !serverData.dnsmasq_running && Boolean(serverData.dnsmasq_err) && (Number(draftConfig.ADBLOCK_LOCAL_ENABLED) === 1 || Number(draftConfig.ADBLOCK_HOSTS_ENABLED) === 1);
+      errBanner.classList.toggle('show', showDnsErr);
+      if (showDnsErr) {
+        errBanner.textContent = `⚠️ Lỗi dnsmasq (:5354): ${serverData.dnsmasq_err} — chạm "Đồng bộ" để thử khởi chạy lại hoặc mở tab Thiết bị → Chẩn đoán.`;
+      }
+    }
+
     const pdnsWarn = $('privateDnsWarn');
     if (pdnsWarn) {
       pdnsWarn.classList.toggle('show', Boolean(serverData.private_dns_strict) && Number(draftConfig.ADBLOCK_LOCAL_ENABLED) === 1);
@@ -683,7 +739,23 @@
     const blockedCount = APPS.filter((a) => draftConfig[a.key] === 'block').length;
     const throttledCount = APPS.filter((a) => draftConfig[a.key] === 'throttle').length;
     $('statBlockedApps').textContent = `Chặn: ${blockedCount} • Bóp: ${throttledCount}`;
-    $('statClientCount').textContent = `Thiết bị kết nối: ${(serverData.clients || []).length}`;
+    const clientCnt = (serverData.clients || []).length;
+    $('statClientCount').textContent = `Thiết bị kết nối: ${clientCnt}`;
+    if ($('dashDeviceCountBadge')) {
+      $('dashDeviceCountBadge').textContent = String(clientCnt);
+    }
+    const navBadge = $('navDevicesBadge');
+    if (navBadge) {
+      navBadge.textContent = String(clientCnt);
+      navBadge.classList.toggle('show', clientCnt > 0);
+    }
+
+    // Poll interval slider
+    const pollSec = Math.min(60, Math.max(4, Number(draftConfig.POLL_INTERVAL) || 10));
+    if ($('rangePollInterval')) {
+      $('rangePollInterval').value = pollSec;
+      $('labelPollVal').textContent = `${pollSec}s`;
+    }
 
     // Interface selector
     const sel = $('cfgIface');
@@ -733,13 +805,17 @@
     $('cfgBlockIpv6Dns').checked = Number(draftConfig.BLOCK_IPV6_DNS) === 1;
     const upSel = $('cfgUpstreamDns');
     const upVal = draftConfig.UPSTREAM_DNS || '1.1.1.1,8.8.8.8';
+    const customOpt = upSel.querySelector('option[value="__custom__"]');
     if (!Array.from(upSel.options).some((o) => o.value === upVal)) {
       const opt = document.createElement('option');
       opt.value = upVal;
       opt.textContent = `Tùy chỉnh (${upVal})`;
-      upSel.appendChild(opt);
+      if (customOpt) upSel.insertBefore(opt, customOpt);
+      else upSel.appendChild(opt);
     }
-    upSel.value = upVal;
+    if (upSel.value !== '__custom__' || document.activeElement !== $('inputCustomDns')) {
+      upSel.value = upVal;
+    }
 
     $('cfgBlockQuic').checked = Number(draftConfig.BLOCK_QUIC) === 1;
     $('cfgBlockDot').checked = Number(draftConfig.BLOCK_DOT) === 1;
@@ -1497,11 +1573,262 @@
       });
     });
 
+    // Poll interval slider
+    if ($('rangePollInterval')) {
+      $('rangePollInterval').addEventListener('input', (e) => {
+        if (!draftConfig) return;
+        const sec = Math.min(60, Math.max(4, Number(e.target.value) || 10));
+        draftConfig.POLL_INTERVAL = sec;
+        $('labelPollVal').textContent = `${sec}s`;
+        setDirty(true);
+      });
+    }
+
+    // Re-scan kernel capabilities & refresh daemon mode
+    if ($('btnRefreshCaps')) {
+      $('btnRefreshCaps').addEventListener('click', async () => {
+        const btn = $('btnRefreshCaps');
+        btn.disabled = true;
+        btn.textContent = 'Đang quét...';
+        await window.KsuBridge.exec(`${CLI} refresh-caps`);
+        btn.disabled = false;
+        btn.textContent = 'Quét lại';
+        window.KsuBridge.toast('Đã quét lại tính năng kernel & cập nhật Daemon!');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
+
+    // Custom Upstream DNS
     $('cfgUpstreamDns').addEventListener('change', (e) => {
       if (!draftConfig) return;
-      draftConfig.UPSTREAM_DNS = e.target.value;
+      const val = e.target.value;
+      const wrap = $('customDnsWrap');
+      if (val === '__custom__') {
+        if (wrap) {
+          wrap.style.display = 'flex';
+          $('inputCustomDns').value = draftConfig.UPSTREAM_DNS || '';
+          $('inputCustomDns').focus();
+        }
+        return;
+      }
+      if (wrap) wrap.style.display = 'none';
+      draftConfig.UPSTREAM_DNS = val;
       setDirty(true);
     });
+
+    if ($('btnApplyCustomDns')) {
+      $('btnApplyCustomDns').addEventListener('click', () => {
+        if (!draftConfig) return;
+        const raw = $('inputCustomDns').value.trim();
+        const ips = raw.split(/[,\s;]+/).map((s) => s.trim()).filter((ip) => {
+          const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+          return m && [m[1], m[2], m[3], m[4]].every((o) => Number(o) >= 0 && Number(o) <= 255);
+        });
+        if (ips.length === 0) {
+          showToast('Vui lòng nhập IP DNS hợp lệ (VD: 1.0.0.1,9.9.9.9)');
+          return;
+        }
+        const unique = Array.from(new Set(ips)).join(',');
+        draftConfig.UPSTREAM_DNS = unique;
+        $('customDnsWrap').style.display = 'none';
+        setDirty(true);
+        renderDashboardAndSettings();
+        showToast(`Đã chọn DNS tùy chỉnh: ${unique} (hãy bấm Lưu & Áp dụng)`);
+      });
+    }
+
+    // Sync / Restart AdBlock 24/7
+    async function runSyncAdblock(btn) {
+      if (btn) btn.disabled = true;
+      const res = await window.KsuBridge.exec(`${CLI} sync-adblock`);
+      if (btn) btn.disabled = false;
+      try {
+        const parsed = JSON.parse((res.stdout || '{}').trim());
+        if (parsed.dnsmasq_running) {
+          window.KsuBridge.toast(parsed.adblock_local_active ? 'AdBlock 24/7 (:5354) đang hoạt động!' : 'Đã khởi chạy dnsmasq :5354!');
+        } else if (parsed.dnsmasq_err) {
+          showToast(`Lỗi dnsmasq: ${parsed.dnsmasq_err}`);
+        } else {
+          showToast('Đã đồng bộ AdBlock (kiểm tra Private DNS hoặc Nhật ký)');
+        }
+      } catch (_) {
+        showToast('Đã gửi lệnh đồng bộ AdBlock');
+      }
+      await fetchStatus(false);
+      await fetchLogs();
+    }
+
+    if ($('btnSyncAdblock')) {
+      $('btnSyncAdblock').addEventListener('click', () => runSyncAdblock($('btnSyncAdblock')));
+    }
+    if ($('btnSyncAdblockDev')) {
+      $('btnSyncAdblockDev').addEventListener('click', () => runSyncAdblock($('btnSyncAdblockDev')));
+    }
+
+    // 1-tap Private DNS mode switch
+    if ($('btnPdnsAuto')) {
+      $('btnPdnsAuto').addEventListener('click', async () => {
+        await window.KsuBridge.exec(`${CLI} set-private-dns opportunistic`);
+        window.KsuBridge.toast('Đã chuyển Private DNS sang Tự động & bật AdBlock 24/7!');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
+    if ($('btnPdnsOff')) {
+      $('btnPdnsOff').addEventListener('click', async () => {
+        await window.KsuBridge.exec(`${CLI} set-private-dns off`);
+        window.KsuBridge.toast('Đã tắt Private DNS & bật AdBlock 24/7!');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
+
+    // Live AdBlock DNS Tester
+    async function runDnsTest() {
+      const inp = $('inputDnsTest');
+      const box = $('dnsTestResult');
+      const btn = $('btnDnsTest');
+      const raw = (inp.value || 'doubleclick.net').trim().toLowerCase()
+        .replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/[^a-z0-9._-]/g, '');
+      if (!raw || !raw.includes('.')) {
+        showToast('Tên miền kiểm tra không hợp lệ');
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Đang thử...';
+      const res = await window.KsuBridge.exec(`${CLI} dns-test ${raw}`);
+      btn.disabled = false;
+      btn.textContent = 'Kiểm tra';
+      try {
+        const d = JSON.parse((res.stdout || '{}').trim());
+        box.className = `dns-test-result show ${d.blocked_live || d.in_list ? 'ok' : 'warn'}`;
+        const liveTxt = d.blocked_live
+          ? `✅ ĐANG CHẶN THỰC TẾ (${escapeHtml(d.resolved || '0.0.0.0')})`
+          : d.in_list
+            ? `⚠️ Có trong bộ lọc (${escapeHtml(d.list_source)}) nhưng phân giải ra ${escapeHtml(d.resolved || 'không rõ')} (kiểm tra Private DNS / dnsmasq)`
+            : `ℹ️ KHÔNG BỊ CHẶN (${escapeHtml(d.resolved || 'không rõ')})`;
+        box.innerHTML = `
+          <div><strong>${escapeHtml(d.domain)}</strong> — ${liveTxt}</div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:4px; font-family:ui-monospace,monospace;">
+            dnsmasq :5354: ${d.dnsmasq_running ? 'Đang chạy' : 'Chưa chạy'} • AdBlock 24/7: ${d.adblock_local_active ? 'BẬT' : 'Tắt'}
+            ${d.output ? `<br/>${escapeHtml(d.output)}` : ''}
+          </div>
+        `;
+      } catch (_) {
+        box.className = 'dns-test-result show warn';
+        box.textContent = `Không đọc được kết quả kiểm tra DNS: ${res.stdout || res.stderr || 'Unknown'}`;
+      }
+    }
+
+    if ($('btnDnsTest')) {
+      $('btnDnsTest').addEventListener('click', runDnsTest);
+      $('inputDnsTest').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          runDnsTest();
+        }
+      });
+    }
+
+    // Manual MAC Manager (Offline / Pre-configured device control)
+    if ($('manualModeSelect')) {
+      $('manualModeSelect').addEventListener('change', (e) => {
+        $('manualSpeedWrap').style.display = e.target.value === 'limit' ? 'grid' : 'none';
+      });
+    }
+
+    if ($('btnManualMacApply')) {
+      $('btnManualMacApply').addEventListener('click', async () => {
+        const mac = $('manualMacInput').value.trim().toLowerCase().replace(/-/g, ':');
+        const alias = $('manualAliasInput').value.trim();
+        const mode = $('manualModeSelect').value;
+        if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac)) {
+          showToast('Địa chỉ MAC không hợp lệ (VD: aa:bb:cc:11:22:33)');
+          return;
+        }
+        const btn = $('btnManualMacApply');
+        btn.disabled = true;
+        if (alias) {
+          await window.KsuBridge.exec(`${CLI} alias set ${mac} ${utf8ToBase64(alias)}`);
+        }
+        if (mode === 'limit') {
+          const dl = Math.max(0, Number($('manualDlInput').value) || 0);
+          const ul = Math.max(0, Number($('manualUlInput').value) || 0);
+          await window.KsuBridge.exec(`${CLI} client-limit set ${mac} ${dl} ${ul}`);
+        } else if (mode === 'vip') {
+          await window.KsuBridge.exec(`${CLI} client vip ${mac}`);
+        } else if (mode === 'block') {
+          await window.KsuBridge.exec(`${CLI} client block ${mac}`);
+        } else if (!alias) {
+          btn.disabled = false;
+          showToast('Vui lòng nhập Tên gợi nhớ hoặc chọn chế độ VIP / Chặn / Tốc độ riêng');
+          return;
+        }
+        btn.disabled = false;
+        $('manualMacInput').value = '';
+        $('manualAliasInput').value = '';
+        window.KsuBridge.toast(`Đã lưu thiết lập cho thiết bị ${alias || mac}`);
+        await fetchStatus(true);
+        await fetchLogs();
+      });
+    }
+
+    // Live System Inspector (No terminal needed)
+    async function runInspect(section) {
+      currentInspectSection = section || currentInspectSection || 'summary';
+      document.querySelectorAll('#inspectTabs .inspect-tab').forEach((t) => {
+        t.classList.toggle('active', t.getAttribute('data-inspect') === currentInspectSection);
+      });
+      const box = $('inspectBox');
+      if (box) box.textContent = 'Đang thu thập thông tin trực tiếp...';
+      const res = await window.KsuBridge.exec(`${CLI} inspect ${currentInspectSection}`);
+      if (box) {
+        box.textContent = (res.stdout || res.stderr || 'Không có dữ liệu.').trim();
+        box.scrollTop = 0;
+      }
+    }
+
+    document.querySelectorAll('#inspectTabs .inspect-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        runInspect(tab.getAttribute('data-inspect'));
+      });
+    });
+
+    if ($('btnRunInspect')) {
+      $('btnRunInspect').addEventListener('click', () => runInspect(currentInspectSection));
+    }
+    if ($('btnCopyInspect')) {
+      $('btnCopyInspect').addEventListener('click', () => {
+        copyTextToClipboard($('inspectBox').textContent, 'Đã sao chép kết quả chẩn đoán');
+      });
+    }
+
+    // Tab 5 immediate battery & migration controls
+    if ($('btnBatApplyNow')) {
+      $('btnBatApplyNow').addEventListener('click', async () => {
+        await window.KsuBridge.exec(`${CLI} battery-apply`);
+        window.KsuBridge.toast('Đã áp dụng lại toàn bộ tối ưu pin & Thermal Guard!');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
+    if ($('btnThermalStepNow')) {
+      $('btnThermalStepNow').addEventListener('click', async () => {
+        await window.KsuBridge.exec(`${CLI} thermal-step`);
+        window.KsuBridge.toast('Đã kiểm tra & cập nhật mức Thermal Guard ngay lập tức!');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
+    if ($('btnMigrateLegacy')) {
+      $('btnMigrateLegacy').addEventListener('click', async () => {
+        await window.KsuBridge.exec(`${CLI} migrate-legacy`);
+        window.KsuBridge.toast('Đã gỡ khóa 60Hz (giữ 120Hz/LTPO) & unforce Doze!');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
 
     $('btnSave').addEventListener('click', saveConfigNow);
     $('btnDiscard').addEventListener('click', () => {
@@ -1532,7 +1859,43 @@
       await fetchLogs();
     });
 
+    if ($('btnStopDaemon')) {
+      $('btnStopDaemon').addEventListener('click', async () => {
+        await window.KsuBridge.exec(`${CLI} stop-daemon`);
+        window.KsuBridge.toast('Đã dừng Daemon nền H&B');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
+
+    if ($('btnClearAllRules')) {
+      $('btnClearAllRules').addEventListener('click', async () => {
+        await window.KsuBridge.exec(`${CLI} clear`);
+        window.KsuBridge.toast('Đã gỡ toàn bộ quy tắc mạng & AdBlock');
+        await fetchStatus(false);
+        await fetchLogs();
+      });
+    }
+
+    if ($('btnResetConfig')) {
+      $('btnResetConfig').addEventListener('click', async () => {
+        if (!window.confirm('Đặt lại toàn bộ cấu hình H&B về mặc định v2.0.1? (Tên gợi nhớ thiết bị vẫn được giữ lại)')) {
+          return;
+        }
+        await window.KsuBridge.exec(`${CLI} reset-config`);
+        window.KsuBridge.toast('Đã đặt lại cấu hình mặc định H&B!');
+        await fetchStatus(true);
+        await fetchLogs();
+      });
+    }
+
     $('btnRefreshLogs').addEventListener('click', fetchLogs);
+
+    if ($('btnCopyLogs')) {
+      $('btnCopyLogs').addEventListener('click', () => {
+        copyTextToClipboard($('logBox').textContent, 'Đã sao chép nhật ký hoạt động');
+      });
+    }
 
     $('btnClearLogs').addEventListener('click', async () => {
       await window.KsuBridge.exec(`${CLI} clear-logs`);

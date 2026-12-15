@@ -23,7 +23,7 @@ DNSMASQ_PORT="5354"
 HOSTS_FILE="${HSG_HOSTS_FILE:-/system/etc/hosts}"
 ADBLOCK_BASE_FILE="${MODDIR:-/data/adb/modules/hotspot_guard}/bin/adblock_base.conf"
 LOCK_DIR="$DATA_DIR/.lock"
-HSG_VERSION="2.0.0"
+HSG_VERSION="2.0.1"
 
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
 
@@ -1086,6 +1086,8 @@ list_candidate_ifaces() {
     done
 }
 
+CAPS_CACHE_REV="2"
+
 # Kiểm tra tính năng kernel (cache theo boot_id + phiên bản v2 -> chỉ chạy 1 lần mỗi lần boot)
 check_capabilities() {
     boot_id="noboot"
@@ -1094,9 +1096,10 @@ check_capabilities() {
     if [ "${HSG_NO_CAPS_CACHE:-0}" != "1" ] && [ -r "$CAPS_CACHE_FILE" ]; then
         cached_bid=""
         cached_ver=""
+        cached_rev=""
         # shellcheck disable=SC1090
         . "$CAPS_CACHE_FILE" 2>/dev/null || true
-        if [ "$cached_bid" = "$boot_id" ] && [ "$cached_ver" = "$HSG_VERSION" ] && [ -n "${CAP_DNSMASQ_V6:-}" ]; then
+        if [ "$cached_bid" = "$boot_id" ] && [ "$cached_ver" = "$HSG_VERSION" ] && [ "$cached_rev" = "$CAPS_CACHE_REV" ] && [ -n "${CAP_DNSMASQ_V6:-}" ]; then
             return 0
         fi
     fi
@@ -1127,10 +1130,17 @@ check_capabilities() {
     command -v settings >/dev/null 2>&1 && CAP_SETTINGS=1
     command -v conntrack >/dev/null 2>&1 && CAP_CONNTRACK=1
     find_inotifyd_cmd >/dev/null 2>&1 && CAP_INOTIFYD=1
-    ip monitor help >/dev/null 2>&1 && CAP_IP_MONITOR=1
+    if command -v ip >/dev/null 2>&1; then
+        # ip monitor help trả mã thoát 255 trên iproute2/Android nên phải kiểm tra nội dung stdout/stderr
+        if ip monitor help 2>&1 | grep -qi "monitor"; then
+            CAP_IP_MONITOR=1
+        fi
+    fi
 
     if command -v cmd >/dev/null 2>&1; then
-        cmd device_config help >/dev/null 2>&1 && CAP_DEVICE_CONFIG=1
+        if cmd device_config help 2>&1 | grep -qi "device_config" || cmd -l 2>/dev/null | grep -qx "device_config"; then
+            CAP_DEVICE_CONFIG=1
+        fi
     fi
 
     dbin="$(find_dnsmasq_bin 2>/dev/null || true)"
@@ -1164,6 +1174,7 @@ check_capabilities() {
         cat > "$CAPS_CACHE_FILE" <<EOF
 cached_bid="$boot_id"
 cached_ver="$HSG_VERSION"
+cached_rev="$CAPS_CACHE_REV"
 CAP_TC=$CAP_TC
 CAP_IPTABLES=$CAP_IPTABLES
 CAP_IP6TABLES=$CAP_IP6TABLES

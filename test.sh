@@ -54,13 +54,26 @@ assert not c.dup_ids, f"Duplicate HTML IDs: {c.dup_ids}"
 assert 'inputMaxTemp' in c.ids and 'rangeMaxTemp' in c.ids, "Missing temp numeric+slider controls"
 assert 'cfgAdblockLocal' in c.ids and 'adblockDomainList' in c.ids, "Missing 24/7 AdBlock UI"
 assert 'cfgHotspotCoolMode' in c.ids, "Missing Hotspot Cool Mode UI"
+assert 'navDevicesBadge' in c.ids and 'clientList' in c.ids, "Missing Devices tab controls"
+assert 'btnDnsTest' in c.ids and 'inspectBox' in c.ids and 'btnManualMacApply' in c.ids, "Missing no-terminal WebUI diagnostic/device controls"
+assert 'rangePollInterval' in c.ids and 'btnRefreshCaps' in c.ids and 'btnSyncAdblock' in c.ids, "Missing system/adblock controls"
 assert 'cfgBat60Hz' not in c.ids and 'cfgThermal60Hz' not in c.ids, "60Hz controls must be completely removed!"
+PYEOF
+python3 - "$MOD_DIR/webroot/style.css" <<'PYEOF'
+import re, sys
+css = open(sys.argv[1], 'r', encoding='utf-8').read()
+m = re.search(r'\.save-bar\s*\{([^}]*)\}', css)
+assert m, "Missing .save-bar CSS rule"
+body = m.group(1)
+assert 'opacity: 0' in body, ".save-bar must set opacity: 0 when hidden so it never covers .bottom-nav"
+assert 'visibility: hidden' in body, ".save-bar must set visibility: hidden when hidden"
+assert 'pointer-events: none' in body, ".save-bar must set pointer-events: none when hidden"
 PYEOF
 ! grep -rn "peak_refresh_rate 60" "$MOD_DIR" || fail "Found forbidden 60Hz lock (peak_refresh_rate 60)"
 ! grep -rn "min_refresh_rate 60" "$MOD_DIR" || fail "Found forbidden 60Hz lock (min_refresh_rate 60)"
 ! grep -rn "BAT_REFRESH_60HZ" "$MOD_DIR" || fail "Found legacy BAT_REFRESH_60HZ reference"
 ! grep -rn "BAT_THERMAL_60HZ" "$MOD_DIR" || fail "Found legacy BAT_THERMAL_60HZ reference"
-pass "WebUI JS/HTML valid & 100% free of 60Hz refresh-rate locks"
+pass "WebUI JS/HTML/CSS valid, save-bar non-overlapping & 100% free of 60Hz locks"
 
 echo "=== 3. Unit tests: temp parsing (35-45C, 0.5C step), proportional scaling, aliases & sanitizers ==="
 export HSG_DATA_DIR="$TEST_TMP/data"
@@ -233,7 +246,7 @@ STRICT_OUT="$(HSG_DRY_RUN=1 HSG_MOCK_PRIVATE_DNS=hostname HSG_DATA_DIR="$HSG_DAT
 ! printf '%s\n' "$STRICT_OUT" | grep -q -- "-t nat -A HSG_LOCAL_DNS" || fail "Strict Private DNS mode must skip local NAT OUTPUT redirect!"
 pass "24/7 Local AdBlock, Private DNS guard, Fast-Path & instant tc class change verified"
 
-echo "=== 6. CLI JSON API v2.0.0 tests (aliases, adblock-domain & status) ==="
+echo "=== 6. CLI JSON API v2.0.1 tests (aliases, adblock-domain & status) ==="
 B64_ALIAS="$(printf 'Laptop làm việc' | base64 | tr -d '\n')"
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" alias set dc:a6:32:44:55:66 "$B64_ALIAS" >/dev/null
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" adblock-domain add promo.badsite.com >/dev/null
@@ -245,7 +258,7 @@ STATUS_JSON="$(HSG_MOCK_PRIVATE_DNS=opportunistic HSG_FORCE_IFACE=ap0 HSG_MOCK_C
 printf '%s' "$STATUS_JSON" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
-assert d['version'] == '2.0.0', d['version']
+assert d['version'] == '2.0.1', d['version']
 assert d['brand'] == 'H&B', d['brand']
 assert d['base_adblock_count'] >= 120
 assert d['private_dns_mode'] == 'opportunistic'
@@ -259,12 +272,42 @@ assert d['config']['HOTSPOT_COOL_MODE'] == 1
 assert 'promo.badsite.com' in d['config']['ADBLOCK_CUSTOM_DISABLED']
 assert 'BAT_REFRESH_60HZ' not in d['config']
 assert 'BAT_THERMAL_60HZ' not in d['config']
-" || fail "Invalid v2.0.0 status JSON: $STATUS_JSON"
-pass "cli.sh v2.0.0 JSON API (aliases, custom adblock domains, 38.5C & zero 60Hz) verified"
+" || fail "Invalid v2.0.1 status JSON: $STATUS_JSON"
 
-echo "=== 7. Build & verify flashable KernelSU H&B v2.0.0 ZIP ==="
+# Test new no-terminal CLI endpoints (dns-test, inspect, sync-adblock, set-private-dns, refresh-caps, thermal-step, migrate-legacy)
+DNS_TEST_JSON="$(HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" HSG_HOSTS_FILE="$HSG_HOSTS_FILE" sh "$MOD_DIR/bin/cli.sh" dns-test doubleclick.net)"
+printf '%s' "$DNS_TEST_JSON" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+assert d['ok'] is True
+assert d['domain'] == 'doubleclick.net'
+assert d['in_list'] is True
+assert d['blocked_live'] is True
+assert d['resolved'] == '0.0.0.0'
+" || fail "Invalid dns-test JSON: $DNS_TEST_JSON"
+
+INSPECT_OUT="$(HSG_DATA_DIR="$HSG_DATA_DIR" HSG_BAT_DIR="$HSG_BAT_DIR" sh "$MOD_DIR/bin/cli.sh" inspect summary)"
+printf '%s\n' "$INSPECT_OUT" | grep -q "TỔNG HỢP HỆ THỐNG" || fail "inspect summary failed"
+INSPECT_BAT="$(HSG_DATA_DIR="$HSG_DATA_DIR" HSG_BAT_DIR="$HSG_BAT_DIR" sh "$MOD_DIR/bin/cli.sh" inspect battery)"
+printf '%s\n' "$INSPECT_BAT" | grep -q "PIN, NHIỆT ĐỘ" || fail "inspect battery failed"
+
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" sync-adblock | grep -q '"ok":true' || fail "sync-adblock failed"
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" set-private-dns opportunistic | grep -q '"ok":true' || fail "set-private-dns failed"
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" refresh-caps | grep -q '"ok":true' || fail "refresh-caps failed"
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" HSG_BAT_DIR="$HSG_BAT_DIR" sh "$MOD_DIR/bin/cli.sh" thermal-step | grep -q '"ok":true' || fail "thermal-step failed"
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" migrate-legacy | grep -q '"ok":true' || fail "migrate-legacy failed"
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" stop-daemon | grep -q '"ok":true' || fail "stop-daemon failed"
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" reset-config | grep -q '"ok":true' || fail "reset-config failed"
+
+if command -v ip >/dev/null 2>&1; then
+    HSG_NO_CAPS_CACHE=1 check_capabilities
+    [ "$CAP_IP_MONITOR" = "1" ] || fail "CAP_IP_MONITOR should be 1 when ip monitor is available (got $CAP_IP_MONITOR)"
+fi
+pass "cli.sh v2.0.1 JSON API, no-terminal endpoints & CAP_IP_MONITOR verified"
+
+echo "=== 7. Build & verify flashable KernelSU H&B v2.0.1 ZIP ==="
 sh "$ROOT_DIR/build.sh"
-ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.0.zip"
+ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.1.zip"
 [ -f "$ZIP_FILE" ] || fail "ZIP file not generated: $ZIP_FILE"
 unzip -t "$ZIP_FILE" >/dev/null || fail "ZIP integrity check failed"
 ZIP_LIST="$(unzip -Z1 "$ZIP_FILE")"
@@ -272,7 +315,7 @@ for req in module.prop customize.sh service.sh action.sh uninstall.sh system/bin
     printf '%s\n' "$ZIP_LIST" | grep -qx "$req" || fail "Missing required entry in ZIP: $req"
 done
 ! grep -rn "$(printf '\r')" "$MOD_DIR" || fail "Found CRLF line endings in module files"
-pass "Flashable KernelSU H&B v2.0.0 ZIP archive structure, integrity & LF line endings verified!"
+pass "Flashable KernelSU H&B v2.0.1 ZIP archive structure, integrity & LF line endings verified!"
 
 echo ""
-echo "ALL H&B v2.0.0 TESTS PASSED SUCCESSFULLY!"
+echo "ALL H&B v2.0.1 TESTS PASSED SUCCESSFULLY!"

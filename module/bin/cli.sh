@@ -583,6 +583,269 @@ cmd_restart_daemon() {
     echo '{"ok":true}'
 }
 
+cmd_stop_daemon() {
+    if [ -f "$PID_FILE" ]; then
+        read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
+        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+            kill "$dpid" 2>/dev/null || true
+            sleep 0.3 2>/dev/null || sleep 1
+        fi
+        rm -f "$PID_FILE"
+    fi
+    log_msg "Đã dừng Daemon H&B theo yêu cầu từ WebUI."
+    echo '{"ok":true}'
+}
+
+cmd_sync_adblock() {
+    sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1
+    dr="false"
+    la="false"
+    derr=""
+    if is_dnsmasq_running; then
+        dr="true"
+    elif [ -r "$DNSMASQ_ERR_FILE" ]; then
+        derr="$(head -n 1 "$DNSMASQ_ERR_FILE" 2>/dev/null || true)"
+    fi
+    [ -f "$LOCAL_DNS_FLAG" ] && [ "$dr" = "true" ] && la="true"
+    printf '{"ok":true,"dnsmasq_running":%s,"adblock_local_active":%s,"dnsmasq_err":"%s"}\n' \
+        "$dr" "$la" "$(json_escape "$derr")"
+}
+
+cmd_set_private_dns() {
+    mode="$1"
+    case "$mode" in
+        opportunistic|off) ;;
+        *)
+            echo '{"ok":false,"error":"invalid private dns mode"}'
+            exit 1
+            ;;
+    esac
+    if [ "${HSG_DRY_RUN:-0}" != "1" ] && command -v settings >/dev/null 2>&1; then
+        settings put global private_dns_mode "$mode" >/dev/null 2>&1 || true
+    fi
+    log_msg "WebUI: đã chuyển Private DNS hệ thống sang '$mode' để kích hoạt AdBlock 24/7."
+    sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1
+    echo '{"ok":true}'
+}
+
+cmd_dns_test() {
+    dom="$(sanitize_domains "$1" | cut -d',' -f1)"
+    [ -n "$dom" ] || dom="doubleclick.net"
+
+    in_list="false"
+    list_src=""
+    if [ -r "$DNSMASQ_CONF_FILE" ] && grep -Fq "address=/${dom}/0.0.0.0" "$DNSMASQ_CONF_FILE" 2>/dev/null; then
+        in_list="true"
+        list_src="dnsmasq.conf (tùy biến)"
+    elif [ -r "$ADBLOCK_BASE_FILE" ] && awk -v d="$dom" '$2==d { found=1; exit } END { exit !found }' "$ADBLOCK_BASE_FILE" 2>/dev/null; then
+        in_list="true"
+        list_src="adblock_base.conf (tích hợp)"
+    elif [ -r "$HOSTS_FILE" ] && awk -v d="$dom" '$2==d { found=1; exit } END { exit !found }' "$HOSTS_FILE" 2>/dev/null; then
+        in_list="true"
+        list_src="/system/etc/hosts"
+    fi
+
+    dr="false"
+    is_dnsmasq_running && dr="true"
+    la="false"
+    [ -f "$LOCAL_DNS_FLAG" ] && [ "$dr" = "true" ] && la="true"
+
+    resolved=""
+    blocked_live="false"
+    raw_out=""
+    if [ "${HSG_DRY_RUN:-0}" = "1" ]; then
+        if [ "$in_list" = "true" ]; then
+            resolved="0.0.0.0"
+            blocked_live="true"
+            raw_out="DRY_RUN: $dom -> 0.0.0.0 ($list_src)"
+        else
+            resolved="93.184.216.34"
+            raw_out="DRY_RUN: $dom -> 93.184.216.34"
+        fi
+    else
+        if command -v ping >/dev/null 2>&1; then
+            raw_out="$(ping -c 1 -W 2 "$dom" 2>&1 | head -n 3 || true)"
+            case "$raw_out" in
+                *"(0.0.0.0)"*|*" 0.0.0.0"*|*"(127.0.0.1)"*|*"(::)"*)
+                    resolved="0.0.0.0"
+                    blocked_live="true"
+                    ;;
+                *"("*")"*)
+                    resolved="$(printf '%s' "$raw_out" | sed -n 's/.*(\([0-9a-fA-F.:]*\)).*/\1/p' | head -n 1)"
+                    ;;
+            esac
+        fi
+        if [ -z "$resolved" ] && command -v nslookup >/dev/null 2>&1; then
+            ns_out="$(nslookup "$dom" 127.0.0.1 2>&1 | head -n 6 || true)"
+            [ -z "$raw_out" ] && raw_out="$ns_out"
+            case "$ns_out" in
+                *"0.0.0.0"*|*":: "*)
+                    resolved="0.0.0.0"
+                    blocked_live="true"
+                    ;;
+            esac
+        fi
+    fi
+
+    printf '{"ok":true,"domain":"%s","in_list":%s,"list_source":"%s","blocked_live":%s,"resolved":"%s","dnsmasq_running":%s,"adblock_local_active":%s,"output":"%s"}\n' \
+        "$(json_escape "$dom")" "$in_list" "$(json_escape "$list_src")" "$blocked_live" \
+        "$(json_escape "$resolved")" "$dr" "$la" "$(json_escape "$raw_out")"
+}
+
+cmd_inspect() {
+    section="${1:-summary}"
+    load_config
+    check_capabilities
+    cur_iface="${HSG_FORCE_IFACE:-$(detect_hotspot_iface 2>/dev/null || true)}"
+
+    case "$section" in
+        summary)
+            echo "=== H&B v${HSG_VERSION} — TỔNG HỢP HỆ THỐNG ==="
+            echo "Trạng thái   : $([ "$ENABLED" = "1" ] && echo "ĐANG BẬT" || echo "ĐANG TẮT")"
+            echo "Hotspot      : ${cur_iface:-Chưa bật} (cấu hình: ${HOTSPOT_IFACE})"
+            echo "Tốc độ mặc   : $([ "$SPEED_LIMIT_ENABLED" = "1" ] && echo "DL=${DOWNLOAD_KBPS}k / UL=${UPLOAD_KBPS}k (${SPEED_LIMIT_SCOPE})" || echo "Tắt")"
+            d_st="Đã dừng"
+            d_mode="unknown"
+            [ -r "$DATA_DIR/daemon_mode" ] && read -r d_mode < "$DATA_DIR/daemon_mode" 2>/dev/null || true
+            if [ -f "$PID_FILE" ]; then
+                read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
+                [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null && d_st="Đang chạy (PID=$dpid, mode=$d_mode)"
+            fi
+            echo "Daemon       : $d_st"
+            if is_dnsmasq_running; then
+                read -r mpid < "$DNSMASQ_PID_FILE" 2>/dev/null || mpid="?"
+                mgid="?"
+                [ -r "$DNSMASQ_GID_FILE" ] && read -r mgid < "$DNSMASQ_GID_FILE" 2>/dev/null || true
+                echo "AdBlock DNS  : Đang chạy (:5354, PID=$mpid, gid=$mgid, Local24/7=$([ -f "$LOCAL_DNS_FLAG" ] && echo "BẬT" || echo "Tắt"))"
+            else
+                merr=""
+                [ -r "$DNSMASQ_ERR_FILE" ] && merr="$(head -n 1 "$DNSMASQ_ERR_FILE" 2>/dev/null || true)"
+                echo "AdBlock DNS  : Chưa chạy (Private DNS: $(get_private_dns_mode))${merr:+ | Lỗi: $merr}"
+            fi
+            echo "Thermal Guard: Max=${BAT_MAX_TEMP_C}°C | CoolHS=${HOTSPOT_COOL_MODE} | KeepChg=${BAT_THERMAL_KEEP_CHARGING} | 120Hz=Giữ nguyên"
+            echo "Chu kỳ nền   : ${POLL_INTERVAL}s (tự giãn 60s khi tắt màn + không sạc)"
+            if [ -f "$STATE_FILE" ]; then
+                echo ""
+                echo "--- state.env ---"
+                cat "$STATE_FILE" 2>/dev/null
+            fi
+            ;;
+        iptables)
+            echo "=== IPTABLES NAT OUTPUT & HSG_LOCAL_DNS ==="
+            if command -v iptables >/dev/null 2>&1; then
+                iptables -w -t nat -S OUTPUT 2>/dev/null | grep -E "HSG_|^-P" || echo "(không có rule HSG trên nat OUTPUT)"
+                echo ""
+                iptables -w -t nat -S HSG_LOCAL_DNS 2>/dev/null || echo "(HSG_LOCAL_DNS chưa kích hoạt)"
+                echo ""
+                echo "=== IPTABLES NAT HSG_NAT_DNS (Hotspot) ==="
+                iptables -w -t nat -S HSG_NAT_DNS 2>/dev/null || echo "(HSG_NAT_DNS chưa kích hoạt)"
+                echo ""
+                echo "=== IPTABLES FILTER HSG_FWD_IN (Fast-Path + MAC + DPI) ==="
+                iptables -w -t filter -S HSG_FWD_IN 2>/dev/null || echo "(HSG_FWD_IN chưa kích hoạt)"
+                echo ""
+                echo "=== IPTABLES FILTER HSG_FWD_OUT ==="
+                iptables -w -t filter -S HSG_FWD_OUT 2>/dev/null || echo "(HSG_FWD_OUT chưa kích hoạt)"
+            else
+                echo "Không tìm thấy lệnh iptables."
+            fi
+            ;;
+        tc)
+            echo "=== TRAFFIC CONTROL (tc HTB) ==="
+            if [ -z "$cur_iface" ]; then
+                echo "Wi-Fi Hotspot chưa bật nên chưa gắn qdisc tc."
+            elif command -v tc >/dev/null 2>&1; then
+                echo "Giao diện: $cur_iface"
+                echo "--- qdisc ---"
+                tc -s qdisc show dev "$cur_iface" 2>/dev/null || true
+                echo "--- classes ---"
+                tc -s class show dev "$cur_iface" 2>/dev/null || true
+                echo "--- filters ---"
+                tc filter show dev "$cur_iface" 2>/dev/null || true
+                if [ -r "$TC_CLASSES_FILE" ]; then
+                    echo "--- tc_classes.map (MAC -> IP -> classid) ---"
+                    cat "$TC_CLASSES_FILE" 2>/dev/null
+                fi
+            else
+                echo "Không tìm thấy lệnh tc."
+            fi
+            ;;
+        dnsmasq)
+            echo "=== ADBLOCK DNSMASQ (:5354) ==="
+            echo "Binary      : $(find_dnsmasq_bin 2>/dev/null || echo 'Không tìm thấy')"
+            echo "Private DNS : $(get_private_dns_mode)"
+            if is_dnsmasq_running; then
+                read -r mpid < "$DNSMASQ_PID_FILE" 2>/dev/null || mpid="?"
+                echo "Trạng thái  : ĐANG CHẠY (PID=$mpid)"
+            else
+                echo "Trạng thái  : KHÔNG CHẠY"
+            fi
+            if [ -r "$DNSMASQ_ERR_FILE" ] && [ -s "$DNSMASQ_ERR_FILE" ]; then
+                echo ""
+                echo "--- dnsmasq.err ---"
+                cat "$DNSMASQ_ERR_FILE" 2>/dev/null
+            fi
+            if [ -r "$DNSMASQ_CONF_FILE" ]; then
+                echo ""
+                echo "--- dnsmasq.conf (30 dòng đầu) ---"
+                head -n 30 "$DNSMASQ_CONF_FILE" 2>/dev/null
+            fi
+            ;;
+        battery)
+            echo "=== PIN, NHIỆT ĐỘ & TẦN SỐ QUÉT (COLOROS 15) ==="
+            sh "$MODDIR/bin/battery.sh" stats 2>/dev/null || true
+            echo ""
+            if command -v settings >/dev/null 2>&1; then
+                echo "peak_refresh_rate : $(settings get system peak_refresh_rate 2>/dev/null || echo 'n/a')"
+                echo "min_refresh_rate  : $(settings get system min_refresh_rate 2>/dev/null || echo 'n/a')"
+                echo "low_power         : $(settings get global low_power 2>/dev/null || echo 'n/a')"
+                echo "cached_apps_freez : $(settings get global cached_apps_freezer 2>/dev/null || echo 'n/a')"
+            fi
+            echo "--- CPU uclamp ---"
+            for u in /dev/cpuctl/top-app/cpu.uclamp.max /dev/cpuctl/foreground/cpu.uclamp.max /dev/cpuctl/background/cpu.uclamp.max; do
+                if [ -r "$u" ]; then
+                    echo "$u = $(cat "$u" 2>/dev/null)"
+                fi
+            done
+            echo "--- Sysfs Charging Nodes ---"
+            for n in /sys/class/oplus_chg/battery/mmi_charging_enable /sys/class/oplus_chg/battery/cool_down /sys/class/oplus_chg/battery/bcc_current /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/battery/charging_enabled /sys/class/power_supply/battery/input_suspend; do
+                if [ -e "$n" ]; then
+                    echo "$n = $(cat "$n" 2>/dev/null || echo '?') ($([ -w "$n" ] && echo 'writable' || echo 'ro'))"
+                fi
+            done
+            ;;
+        *)
+            echo "Unknown inspect section: $section"
+            exit 1
+            ;;
+    esac
+    return 0
+}
+
+cmd_refresh_caps() {
+    rm -f "$CAPS_CACHE_FILE" 2>/dev/null
+    check_capabilities
+    log_msg "WebUI: đã quét lại tính năng kernel (ip_monitor=${CAP_IP_MONITOR}, inotifyd=${CAP_INOTIFYD}, device_config=${CAP_DEVICE_CONFIG}, dnsmasq=${CAP_DNSMASQ})."
+    # Khởi động lại daemon nếu đang chạy để nhận chế độ Event-Driven mới ngay lập tức
+    if [ "${HSG_DRY_RUN:-0}" != "1" ] && [ -f "$PID_FILE" ]; then
+        cmd_restart_daemon >/dev/null 2>&1
+    fi
+    echo '{"ok":true}'
+}
+
+cmd_reset_config() {
+    ensure_data_dir
+    if [ -f "$MODDIR/bin/default.conf" ]; then
+        cp "$MODDIR/bin/default.conf" "$CONFIG_FILE" 2>/dev/null
+        chmod 0644 "$CONFIG_FILE" 2>/dev/null
+        touch_reload_signal
+    fi
+    log_msg "WebUI: đã đặt lại cấu hình H&B về mặc định v${HSG_VERSION}."
+    sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+    sh "$MODDIR/bin/battery.sh" apply >/dev/null 2>&1
+    ensure_daemon_running
+    echo '{"ok":true}'
+}
+
 case "$1" in
     status) cmd_status ;;
     save-config) cmd_save_config_b64 "$2" ;;
@@ -595,6 +858,10 @@ case "$1" in
         sh "$MODDIR/bin/engine.sh" clear-all >/dev/null 2>&1
         echo '{"ok":true}'
         ;;
+    sync-adblock) cmd_sync_adblock ;;
+    set-private-dns) cmd_set_private_dns "$2" ;;
+    dns-test) cmd_dns_test "$2" ;;
+    inspect) cmd_inspect "$2" ;;
     client) cmd_client_action "$2" "$3" ;;
     client-limit) cmd_client_limit "$2" "$3" "$4" "$5" ;;
     alias) cmd_alias "$2" "$3" "$4" ;;
@@ -608,11 +875,22 @@ case "$1" in
         sh "$MODDIR/bin/battery.sh" restore >/dev/null 2>&1
         echo '{"ok":true}'
         ;;
+    thermal-step)
+        sh "$MODDIR/bin/battery.sh" thermal-step >/dev/null 2>&1
+        echo '{"ok":true}'
+        ;;
+    migrate-legacy)
+        sh "$MODDIR/bin/battery.sh" migrate >/dev/null 2>&1
+        echo '{"ok":true}'
+        ;;
     logs) cmd_logs ;;
     clear-logs) cmd_clear_logs ;;
     restart-daemon) cmd_restart_daemon ;;
+    stop-daemon) cmd_stop_daemon ;;
+    refresh-caps) cmd_refresh_caps ;;
+    reset-config) cmd_reset_config ;;
     *)
-        echo "Usage: $0 {status|save-config <b64>|apply|clear|client|client-limit|alias|adblock-domain|battery-apply|battery-restore|logs|clear-logs|restart-daemon}" >&2
+        echo "Usage: $0 {status|save-config <b64>|apply|clear|sync-adblock|set-private-dns|dns-test|inspect|client|client-limit|alias|adblock-domain|battery-apply|battery-restore|thermal-step|migrate-legacy|logs|clear-logs|restart-daemon|stop-daemon|refresh-caps|reset-config}" >&2
         exit 1
         ;;
 esac

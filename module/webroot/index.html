@@ -20,7 +20,7 @@
       </div>
       <div>
         <div class="brand-title">H&amp;B</div>
-        <div class="brand-sub" id="versionLabel">Hotspot and Battery manager • v2.0.0</div>
+        <div class="brand-sub" id="versionLabel">Hotspot and Battery manager • v2.0.1</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -67,29 +67,38 @@
         </div>
       </div>
 
-      <!-- Live Stats -->
+      <!-- Live Stats (Chạm để mở nhanh từng mục) -->
       <div class="stats-grid">
-        <div class="stat-box">
-          <div class="stat-label">↓ Tải xuống (Khách)</div>
+        <div class="stat-box clickable" data-jump-tab="speed" role="button" tabindex="0">
+          <div class="stat-label">↓ Tải xuống (Khách)<span class="stat-arrow">›</span></div>
           <div class="stat-value" id="statDlSpeed">0 Kbps</div>
           <div class="stat-sub" id="statDlCap">Giới hạn: --</div>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">↑ Tải lên (Khách)</div>
+        <div class="stat-box clickable" data-jump-tab="speed" role="button" tabindex="0">
+          <div class="stat-label">↑ Tải lên (Khách)<span class="stat-arrow">›</span></div>
           <div class="stat-value" id="statUlSpeed">0 Kbps</div>
           <div class="stat-sub" id="statUlCap">Giới hạn: --</div>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">⛔ Gói tin đã chặn</div>
+        <div class="stat-box clickable" data-jump-tab="apps" role="button" tabindex="0">
+          <div class="stat-label">⛔ Gói tin đã chặn<span class="stat-arrow">›</span></div>
           <div class="stat-value" id="statBlockedPkts">0</div>
           <div class="stat-sub" id="statBlockedApps">App đang chặn: 0</div>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">🔋 Pin &amp; Nhiệt độ</div>
+        <div class="stat-box clickable" data-jump-tab="battery" role="button" tabindex="0">
+          <div class="stat-label">🔋 Pin &amp; Nhiệt độ<span class="stat-arrow">›</span></div>
           <div class="stat-value" id="statDashBat">--%</div>
           <div class="stat-sub" id="statClientCount">Thiết bị kết nối: 0</div>
         </div>
       </div>
+
+      <!-- Quick Shortcut to Devices Tab -->
+      <button type="button" class="quick-nav-card" data-jump-tab="devices">
+        <div>
+          <div style="font-size:14px; font-weight:700;">📱 Quản lý Thiết bị Hotspot (<span id="dashDeviceCountBadge">0</span>)</div>
+          <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">Đặt tên gợi nhớ, giới hạn tốc độ từng máy, cấp VIP, Chặn &amp; Chẩn đoán</div>
+        </div>
+        <span style="font-size:20px; font-weight:700; color:var(--primary);">›</span>
+      </button>
 
       <!-- Quick Profiles -->
       <div class="card">
@@ -126,11 +135,21 @@
             <h3 class="card-title">Hệ thống &amp; Giao diện Hotspot</h3>
             <p class="card-desc">Tự động nhận diện ap0 / swlan0 / wlan1 (an toàn với Dual-WiFi ColorOS 15.0.0.861)</p>
           </div>
+          <button type="button" class="btn btn-sm" id="btnRefreshCaps" title="Xóa cache và quét lại tính năng kernel">Quét lại</button>
         </div>
         <div style="margin-bottom: 12px;">
+          <label class="field-label" for="cfgIface">Giao diện mạng Hotspot</label>
           <select class="select-input" id="cfgIface">
             <option value="auto">Tự động phát hiện (Khuyên dùng)</option>
           </select>
+        </div>
+        <div class="speed-group" style="padding: 8px 0 10px;">
+          <div class="speed-header" style="margin-bottom: 6px;">
+            <span class="speed-label" style="font-size:12.5px;">Chu kỳ giám sát nền khi màn sáng / phát Wi-Fi</span>
+            <span class="speed-val" id="labelPollVal" style="font-size:13.5px;">10s</span>
+          </div>
+          <input type="range" id="rangePollInterval" min="4" max="60" step="2" value="10" />
+          <div class="setting-sub">Khi tắt màn hình + không cắm sạc, daemon tự giãn lên 60s &amp; ngừng đọc cảm biến nhiệt.</div>
         </div>
         <div class="status-row" id="capPills"></div>
       </div>
@@ -233,10 +252,17 @@
             <h3 class="card-title">🛡️ Chặn quảng cáo 24/7 (Máy chính + Hotspot)</h3>
             <p class="card-desc" id="hostsInfoText">Tự động chặn quảng cáo trên Wi-Fi/4G/5G kể cả khi tắt Hotspot, tích hợp sẵn bộ lọc gọn nhẹ &amp; gộp /system/etc/hosts.</p>
           </div>
+          <button type="button" class="btn btn-sm btn-primary" id="btnSyncAdblock" style="flex-shrink:0;">Đồng bộ</button>
         </div>
 
+        <div class="err-banner" id="dnsmasqErrBanner"></div>
+
         <div class="warn-banner" id="privateDnsWarn">
-          ⚠️ Máy đang bật <strong>Private DNS cố định</strong> (DNS riêng tư theo tên miền). Để kích hoạt chặn quảng cáo 24/7 trên máy chính, hãy chuyển Private DNS sang <strong>Tự động</strong> hoặc <strong>Tắt</strong> trong Cài đặt mạng.
+          <div>⚠️ Máy đang bật <strong>Private DNS cố định</strong> (DNS riêng tư theo tên miền). Để kích hoạt chặn quảng cáo 24/7 trên máy chính, hãy chuyển sang <strong>Tự động</strong> hoặc <strong>Tắt</strong> ngay bên dưới:</div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button type="button" class="btn btn-sm btn-primary" id="btnPdnsAuto">Chuyển sang Tự động</button>
+            <button type="button" class="btn btn-sm" id="btnPdnsOff">Tắt Private DNS</button>
+          </div>
         </div>
 
         <div class="setting-row" style="border-top:none; padding-top:0;">
@@ -270,7 +296,23 @@
             <option value="94.140.14.14,94.140.15.15">AdGuard DNS — Chặn thêm QC (94.140.14.14)</option>
             <option value="9.9.9.9,149.112.112.112">Quad9 Security (9.9.9.9)</option>
             <option value="8.8.8.8,8.8.4.4">Google Public DNS (8.8.8.8)</option>
+            <option value="__custom__">Tùy chỉnh IP DNS riêng...</option>
           </select>
+          <div class="input-row" id="customDnsWrap" style="display:none;">
+            <input type="text" class="text-input" id="inputCustomDns" placeholder="VD: 1.0.0.1,9.9.9.9" />
+            <button type="button" class="btn btn-sm btn-primary" id="btnApplyCustomDns">Áp dụng IP</button>
+          </div>
+        </div>
+
+        <!-- Live AdBlock DNS Tester (No terminal needed!) -->
+        <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);">
+          <div class="setting-title">🔍 Kiểm tra nhanh Chặn quảng cáo (Không cần Terminal)</div>
+          <div class="setting-sub">Thử tra cứu tên miền qua dnsmasq :5354 để xác nhận máy đang chặn về 0.0.0.0</div>
+          <div class="input-row">
+            <input type="text" class="text-input" id="inputDnsTest" value="doubleclick.net" placeholder="VD: doubleclick.net" />
+            <button type="button" class="btn btn-sm btn-primary" id="btnDnsTest" style="white-space:nowrap;">Kiểm tra</button>
+          </div>
+          <div class="dns-test-result" id="dnsTestResult"></div>
         </div>
 
         <!-- Custom Website Blocklist (24/7 Main Phone + Hotspot) -->
@@ -361,7 +403,7 @@
       </div>
     </section>
 
-    <!-- TAB 4: THIẾT BỊ (ĐẶT TÊN GỢI NHỚ + GIỚI HẠN TỐC ĐỘ ĐỘC LẬP TỪNG MÁY) -->
+    <!-- TAB 4: THIẾT BỊ (ĐẶT TÊN GỢI NHỚ + GIỚI HẠN TỐC ĐỘ ĐỘC LẬP TỪNG MÁY + CHẨN ĐOÁN) -->
     <section class="tab-panel" id="tab-devices">
       <div class="card">
         <div class="card-header">
@@ -385,19 +427,89 @@
         <div class="tag-list" id="managedMacTags"></div>
       </div>
 
-      <!-- Logs & Maintenance -->
+      <!-- Manual MAC Manager (Pre-add / Offline device control without terminal) -->
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Nhật ký &amp; Điều khiển Daemon</h3>
-            <p class="card-desc">Daemon hướng sự kiện siêu gọn (0% CPU khi nhàn rỗi)</p>
+            <h3 class="card-title">➕ Thêm / Cấu hình thiết bị thủ công theo MAC</h3>
+            <p class="card-desc">Đặt tên gợi nhớ, giới hạn tốc độ, cấp VIP hoặc chặn trước ngay cả khi thiết bị chưa kết nối</p>
           </div>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-          <button class="btn btn-sm btn-primary" id="btnReloadRules">Nạp lại quy tắc</button>
-          <button class="btn btn-sm" id="btnRestartDaemon">Khởi động lại Daemon</button>
-          <button class="btn btn-sm" id="btnRefreshLogs">Tải log</button>
-          <button class="btn btn-sm btn-danger" id="btnClearLogs">Xóa log</button>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <input type="text" class="text-input" id="manualMacInput" placeholder="Địa chỉ MAC (VD: aa:bb:cc:11:22:33)" />
+          <input type="text" class="text-input" id="manualAliasInput" maxlength="48" placeholder="Tên gợi nhớ (tùy chọn, VD: iPad phòng khách)" />
+          <select class="select-input" id="manualModeSelect">
+            <option value="alias_only">Chỉ lưu tên gợi nhớ</option>
+            <option value="limit">Đặt giới hạn tốc độ riêng (DL/UL)</option>
+            <option value="vip">Cấp quyền VIP (không giới hạn &amp; bỏ lọc)</option>
+            <option value="block">Chặn truy cập hoàn toàn</option>
+          </select>
+          <div class="manual-mac-grid" id="manualSpeedWrap" style="display:none;">
+            <div>
+              <label class="field-label" for="manualDlInput">Tải xuống (Kbps, 0 = ∞)</label>
+              <input type="number" class="text-input" id="manualDlInput" min="0" max="100000" step="256" value="2048" />
+            </div>
+            <div>
+              <label class="field-label" for="manualUlInput">Tải lên (Kbps, 0 = ∞)</label>
+              <input type="number" class="text-input" id="manualUlInput" min="0" max="100000" step="256" value="1024" />
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-full" id="btnManualMacApply">Lưu thiết lập thiết bị</button>
+        </div>
+      </div>
+
+      <!-- Full Service & Maintenance Controls (Zero Terminal Needed) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">⚙️ Điều khiển Dịch vụ &amp; Bảo trì (Không cần Terminal)</h3>
+            <p class="card-desc">Thay thế toàn bộ lệnh <code>hguard</code> &amp; quản lý daemon trực tiếp trên WebUI</p>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-primary" id="btnReloadRules">Nạp lại quy tắc</button>
+          <button type="button" class="btn btn-sm" id="btnSyncAdblockDev">Đồng bộ AdBlock</button>
+          <button type="button" class="btn btn-sm" id="btnRestartDaemon">Khởi động lại Daemon</button>
+          <button type="button" class="btn btn-sm btn-warn" id="btnStopDaemon">Dừng Daemon</button>
+          <button type="button" class="btn btn-sm btn-warn" id="btnClearAllRules">Gỡ toàn bộ quy tắc</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnResetConfig">Đặt lại mặc định</button>
+        </div>
+      </div>
+
+      <!-- Live System Inspector (Replaces iptables/tc/dnsmasq/hguard terminal commands) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">🔬 Chẩn đoán trực tiếp hệ thống</h3>
+            <p class="card-desc">Kiểm tra Fast-Path <code>iptables</code>, <code>tc HTB</code>, <code>dnsmasq :5354</code>, Pin &amp; 120Hz mà không cần mở Terminal</p>
+          </div>
+        </div>
+        <div class="inspect-tabs" id="inspectTabs">
+          <button type="button" class="inspect-tab active" data-inspect="summary">Tổng hợp</button>
+          <button type="button" class="inspect-tab" data-inspect="iptables">iptables / Fast-Path</button>
+          <button type="button" class="inspect-tab" data-inspect="tc">tc HTB</button>
+          <button type="button" class="inspect-tab" data-inspect="dnsmasq">AdBlock / dnsmasq</button>
+          <button type="button" class="inspect-tab" data-inspect="battery">Pin &amp; 120Hz</button>
+        </div>
+        <div class="btn-row" style="margin-bottom:8px;">
+          <button type="button" class="btn btn-sm btn-primary" id="btnRunInspect">Kiểm tra ngay</button>
+          <button type="button" class="btn btn-sm" id="btnCopyInspect">Sao chép kết quả</button>
+        </div>
+        <div class="log-box" id="inspectBox">Chạm "Kiểm tra ngay" hoặc chọn mục phía trên để xem trạng thái trực tiếp.</div>
+      </div>
+
+      <!-- Logs -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Nhật ký hoạt động (Logs)</h3>
+            <p class="card-desc">Theo dõi mọi sự kiện Hotspot, AdBlock 24/7 &amp; Thermal Guard</p>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-bottom:10px;">
+          <button type="button" class="btn btn-sm" id="btnRefreshLogs">Tải log</button>
+          <button type="button" class="btn btn-sm" id="btnCopyLogs">Sao chép log</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnClearLogs">Xóa log</button>
         </div>
         <div class="log-box" id="logBox">Đang tải nhật ký...</div>
       </div>
@@ -415,6 +527,11 @@
             <input type="checkbox" id="cfgBatEnabled" />
             <span class="switch-slider"></span>
           </label>
+        </div>
+        <div class="btn-row" style="margin-top: 10px;">
+          <button type="button" class="btn btn-sm btn-primary" id="btnBatApplyNow">Áp dụng pin ngay</button>
+          <button type="button" class="btn btn-sm" id="btnThermalStepNow">Kiểm tra nhiệt ngay</button>
+          <button type="button" class="btn btn-sm" id="btnMigrateLegacy">Gỡ khóa 60Hz / Unforce Doze</button>
         </div>
       </div>
 
@@ -636,7 +753,7 @@
   <!-- Floating Unsaved Changes Bar -->
   <div class="save-bar" id="saveBar">
     <span class="save-bar-text">Có thay đổi chưa áp dụng</span>
-    <div style="display:flex; gap:8px;">
+    <div class="save-bar-actions">
       <button class="btn btn-sm" id="btnDiscard">Hủy</button>
       <button class="btn btn-sm btn-primary" id="btnSave">Lưu &amp; Áp dụng</button>
     </div>
@@ -657,6 +774,7 @@
       <span>Chặn App</span>
     </button>
     <button class="nav-btn" data-tab="devices">
+      <span class="nav-badge" id="navDevicesBadge">0</span>
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
       <span>Thiết bị</span>
     </button>
