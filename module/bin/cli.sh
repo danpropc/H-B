@@ -133,11 +133,27 @@ emit_clients_json() {
     printf ']'
 }
 
-# Đếm số gói tin đã chặn & đã bóp từ iptables counters
+# Đếm số gói tin đã chặn & đã bóp siêu nhẹ (1 lần iptables-save -c thay vì 8 fork iptables)
 get_filter_counters() {
     BLOCKED_PKTS=0
     THROTTLED_PKTS=0
-    if command -v iptables >/dev/null 2>&1; then
+    [ "${1:-false}" = "true" ] || return 0
+    if command -v iptables-save >/dev/null 2>&1; then
+        c4="$(iptables-save -c 2>/dev/null | awk '
+            /^\*filter$/ { tbl="f"; next }
+            /^\*mangle$/ { tbl="m"; next }
+            /^\*/ { tbl=""; next }
+            tbl=="f" && /^\[[0-9]+:[0-9]+\] -A HSG_(FWD_IN|DPI|DNS) / && ($0 ~ / -j (DROP|REJECT)($| )/) {
+                s = substr($1, 2); sub(/:.*/, "", s); b += s + 0;
+            }
+            tbl=="m" && /^\[[0-9]+:[0-9]+\] -A HSG_MARK_THR / && !tm {
+                s = substr($1, 2); sub(/:.*/, "", s); t += s + 0; tm = 1;
+            }
+            END { printf "%d %d", b + 0, t + 0 }
+        ')"
+        BLOCKED_PKTS="${c4%% *}"
+        THROTTLED_PKTS="${c4##* }"
+    elif command -v iptables >/dev/null 2>&1; then
         b1="$(iptables -w -t filter -nvxL HSG_FWD_IN 2>/dev/null | awk 'NR>2 && ($3=="DROP" || $3=="REJECT") {s+=$1} END {print s+0}')"
         b2="$(iptables -w -t filter -nvxL HSG_DPI 2>/dev/null | awk 'NR>2 && ($3=="DROP" || $3=="REJECT") {s+=$1} END {print s+0}')"
         b3="$(iptables -w -t filter -nvxL HSG_DNS 2>/dev/null | awk 'NR>2 && ($3=="DROP" || $3=="REJECT") {s+=$1} END {print s+0}')"
@@ -145,14 +161,95 @@ get_filter_counters() {
         BLOCKED_PKTS=$((b1 + b2 + b3))
         THROTTLED_PKTS=$((t1 + 0))
     fi
-    if [ "$FILTER_IPV6" = "1" ] && command -v ip6tables >/dev/null 2>&1; then
-        b6_1="$(ip6tables -w -t filter -nvxL HSG_FWD_IN 2>/dev/null | awk 'NR>2 && ($3=="DROP" || $3=="REJECT") {s+=$1} END {print s+0}')"
-        b6_2="$(ip6tables -w -t filter -nvxL HSG_DPI 2>/dev/null | awk 'NR>2 && ($3=="DROP" || $3=="REJECT") {s+=$1} END {print s+0}')"
-        b6_3="$(ip6tables -w -t filter -nvxL HSG_DNS 2>/dev/null | awk 'NR>2 && ($3=="DROP" || $3=="REJECT") {s+=$1} END {print s+0}')"
-        t6_1="$(ip6tables -w -t mangle -nvxL HSG_MARK_THR 2>/dev/null | awk 'NR==3 {print $1+0}')"
-        BLOCKED_PKTS=$((BLOCKED_PKTS + b6_1 + b6_2 + b6_3))
-        THROTTLED_PKTS=$((THROTTLED_PKTS + t6_1))
+    if [ "$FILTER_IPV6" = "1" ] && command -v ip6tables-save >/dev/null 2>&1; then
+        c6="$(ip6tables-save -c 2>/dev/null | awk '
+            /^\*filter$/ { tbl="f"; next }
+            /^\*mangle$/ { tbl="m"; next }
+            /^\*/ { tbl=""; next }
+            tbl=="f" && /^\[[0-9]+:[0-9]+\] -A HSG_(FWD_IN|DPI|DNS) / && ($0 ~ / -j (DROP|REJECT)($| )/) {
+                s = substr($1, 2); sub(/:.*/, "", s); b += s + 0;
+            }
+            tbl=="m" && /^\[[0-9]+:[0-9]+\] -A HSG_MARK_THR / && !tm {
+                s = substr($1, 2); sub(/:.*/, "", s); t += s + 0; tm = 1;
+            }
+            END { printf "%d %d", b + 0, t + 0 }
+        ')"
+        BLOCKED_PKTS=$((BLOCKED_PKTS + ${c6%% *}))
+        THROTTLED_PKTS=$((THROTTLED_PKTS + ${c6##* }))
     fi
+}
+
+# Đọc thông số pin & Thermal Guard 100% pure-shell (0 fork, không spawn thêm battery.sh!)
+emit_battery_json_inline() {
+    bdir="${HSG_BAT_DIR:-/sys/class/power_supply/battery}"
+    cap=0; temp_tenths=0; curr_ua=0; volt_uv=0; bstatus="Unknown"
+    charge_ctrl="false"; charge_throttle="false"; charge_paused="false"
+    screen_sleep="false"; hs_cool="false"; thermal_lvl=0
+
+    [ -r "$bdir/capacity" ] && read -r cap < "$bdir/capacity" 2>/dev/null || cap=0
+    [ -r "$bdir/temp" ] && read -r temp_tenths < "$bdir/temp" 2>/dev/null || temp_tenths=0
+    [ -r "$bdir/current_now" ] && read -r curr_ua < "$bdir/current_now" 2>/dev/null || curr_ua=0
+    [ -r "$bdir/voltage_now" ] && read -r volt_uv < "$bdir/voltage_now" 2>/dev/null || volt_uv=0
+    [ -r "$bdir/status" ] && read -r bstatus < "$bdir/status" 2>/dev/null || bstatus="Unknown"
+
+    for _cn in "${HSG_MOCK_CHG_NODE:-}" /sys/class/oplus_chg/battery/mmi_charging_enable /sys/class/power_supply/battery/mmi_charging_enable /sys/class/power_supply/battery/charging_enabled /sys/class/power_supply/battery/input_suspend; do
+        if [ -n "$_cn" ] && { [ -n "${HSG_MOCK_CHG_NODE:-}" ] || [ -w "$_cn" ]; }; then
+            charge_ctrl="true"; break
+        fi
+    done
+    for _tn in "${HSG_MOCK_COOLDOWN_NODE:-}" "${HSG_MOCK_CURR_NODE:-}" /sys/class/oplus_chg/battery/cool_down /sys/class/power_supply/battery/cool_down /sys/class/oplus_chg/battery/bcc_current /sys/class/power_supply/battery/constant_charge_current_max /sys/class/power_supply/usb/current_max /sys/class/power_supply/usb/input_current_limit; do
+        if [ -n "$_tn" ] && { [ -n "${HSG_MOCK_COOLDOWN_NODE:-}" ] || [ -n "${HSG_MOCK_CURR_NODE:-}" ] || [ -w "$_tn" ]; }; then
+            charge_throttle="true"; break
+        fi
+    done
+
+    if [ -f "$DATA_DIR/.bat_charge_paused" ] || [ -f "$DATA_DIR/.thermal_chg_paused" ]; then
+        charge_paused="true"
+    fi
+    [ -f "$DATA_DIR/.screen_sleep" ] && screen_sleep="true"
+    [ -f "$DATA_DIR/.hotspot_cool_active" ] && hs_cool="true"
+    [ -r "$DATA_DIR/thermal_level" ] && read -r thermal_lvl < "$DATA_DIR/thermal_level" 2>/dev/null || thermal_lvl=0
+
+    hs_chg=0
+    if [ "$HOTSPOT_COOL_MODE" = "1" ] && { [ -f "$HOTSPOT_ACTIVE_FLAG" ] || [ "$hs_cool" = "true" ]; }; then
+        case "$bstatus" in
+            Charging|"Not charging"|Full) hs_chg=1 ;;
+        esac
+    fi
+    compute_thermal_thresholds "$BAT_MAX_TEMP_T" "$hs_chg"
+    eff_c="$((TH_EFF_T / 10)).$((TH_EFF_T % 10))"
+
+    case "$curr_ua" in ''|*[!0-9-]*) curr_ua=0 ;; esac
+    if [ "$curr_ua" -gt 20000 ] || [ "$curr_ua" -lt -20000 ]; then
+        curr_ma=$((curr_ua / 1000))
+    else
+        curr_ma="$curr_ua"
+    fi
+    case "$temp_tenths" in ''|*[!0-9-]*) temp_tenths=0 ;; esac
+    _tabs="$temp_tenths"; _tsign=""
+    if [ "$_tabs" -lt 0 ]; then _tsign="-"; _tabs=$(( -_tabs )); fi
+    temp_c="${_tsign}$((_tabs / 10)).$((_tabs % 10))"
+    case "$volt_uv" in ''|*[!0-9-]*) volt_uv=0 ;; esac
+    if [ "$volt_uv" -gt 100000 ]; then
+        volt_mv=$((volt_uv / 1000))
+    else
+        volt_mv="$volt_uv"
+    fi
+
+    printf '{"capacity":%s,"temp_c":%s,"current_ma":%s,"voltage_mv":%s,"status":"%s","charge_ctrl_supported":%s,"charge_throttle_supported":%s,"charge_paused":%s,"screen_sleep_active":%s,"hotspot_cool_active":%s,"hotspot_charging_shift":%s,"effective_max_temp_c":%s,"thermal_level":%s}' \
+        "${cap:-0}" "${temp_c:-0.0}" "${curr_ma:-0}" "${volt_mv:-0}" "$(json_escape "$bstatus")" \
+        "$charge_ctrl" "$charge_throttle" "$charge_paused" "$screen_sleep" "$hs_cool" \
+        "$([ "$hs_chg" = "1" ] && printf 'true' || printf 'false')" "$eff_c" "${thermal_lvl:-0}"
+}
+
+is_bg_applying() {
+    [ -r "$APPLYING_FLAG" ] || return 1
+    read -r _apid < "$APPLYING_FLAG" 2>/dev/null || _apid=""
+    if [ -n "$_apid" ] && kill -0 "$_apid" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$APPLYING_FLAG" 2>/dev/null
+    return 1
 }
 
 cmd_status() {
@@ -174,10 +271,14 @@ cmd_status() {
         [ -r "/sys/class/net/$cur_iface/statistics/rx_bytes" ] && read -r rx_bytes < "/sys/class/net/$cur_iface/statistics/rx_bytes" 2>/dev/null || rx_bytes=0
     fi
 
-    if [ -f "$STATE_FILE" ]; then
-        tc_dl_mode="$(awk -F'=' '$1=="TC_DL_MODE"{print $2}' "$STATE_FILE" 2>/dev/null)"
-        tc_ul_mode="$(awk -F'=' '$1=="TC_UL_MODE"{print $2}' "$STATE_FILE" 2>/dev/null)"
-        tc_thr_mode="$(awk -F'=' '$1=="TC_THR_MODE"{print $2}' "$STATE_FILE" 2>/dev/null)"
+    if [ -r "$STATE_FILE" ]; then
+        while IFS='=' read -r _sk _sv; do
+            case "$_sk" in
+                TC_DL_MODE) tc_dl_mode="$_sv" ;;
+                TC_UL_MODE) tc_ul_mode="$_sv" ;;
+                TC_THR_MODE) tc_thr_mode="$_sv" ;;
+            esac
+        done < "$STATE_FILE"
         [ -n "$cur_iface" ] && rules_active="true"
     fi
 
@@ -191,12 +292,15 @@ cmd_status() {
         fi
     fi
 
+    applying_now="false"
+    is_bg_applying && applying_now="true"
+
     dnsmasq_running="false"
     dnsmasq_err=""
     if is_dnsmasq_running; then
         dnsmasq_running="true"
     elif [ -r "$DNSMASQ_ERR_FILE" ]; then
-        dnsmasq_err="$(head -n 1 "$DNSMASQ_ERR_FILE" 2>/dev/null || true)"
+        read -r dnsmasq_err < "$DNSMASQ_ERR_FILE" 2>/dev/null || dnsmasq_err=""
     fi
 
     adblock_local_active="false"
@@ -211,7 +315,7 @@ cmd_status() {
     hosts_count="$(count_hosts_entries)"
     base_adblock_count="$(count_base_adblock_entries)"
 
-    get_filter_counters
+    get_filter_counters "$hotspot_active"
 
     ifaces_json="["
     first_if=1
@@ -224,12 +328,12 @@ cmd_status() {
 
     clients_json="$(emit_clients_json "$cur_iface")"
     aliases_json="$(emit_aliases_json)"
-    battery_json="$(sh "$MODDIR/bin/battery.sh" stats 2>/dev/null | tr -d '\n')"
-    [ -n "$battery_json" ] || battery_json='{"capacity":0,"temp_c":0,"current_ma":0,"voltage_mv":0,"status":"Unknown","charge_ctrl_supported":false,"charge_throttle_supported":false,"charge_paused":false,"screen_sleep_active":false,"hotspot_cool_active":false,"hotspot_charging_shift":false,"effective_max_temp_c":38.0,"thermal_level":0}'
+    battery_json="$(emit_battery_json_inline)"
 
     printf '{'
     printf '"version":"%s",' "$HSG_VERSION"
     printf '"brand":"H&B",'
+    printf '"applying":%s,' "$applying_now"
     printf '"daemon_running":%s,' "$daemon_running"
     printf '"daemon_mode":"%s",' "$(json_escape "$daemon_mode")"
     printf '"dnsmasq_running":%s,' "$dnsmasq_running"
@@ -322,6 +426,100 @@ ensure_daemon_running() {
     fi
 }
 
+# Bộ điều phối áp dụng quy tắc nền không chặn WebUI (gom thay đổi liên tiếp, không đẻ tiến trình rác)
+enqueue_bg_tasks() {
+    ensure_data_dir
+    for _t in "$@"; do
+        [ -n "$_t" ] && printf '%s\n' "$_t" >> "$APPLY_PENDING_FLAG" 2>/dev/null
+    done
+
+    if [ "${HSG_DRY_RUN:-0}" = "1" ]; then
+        cmd_bg_worker
+        return 0
+    fi
+
+    if is_bg_applying; then
+        return 0
+    fi
+
+    if command -v setsid >/dev/null 2>&1; then
+        setsid sh "$MODDIR/bin/cli.sh" _bg-worker </dev/null >/dev/null 2>&1 &
+    else
+        nohup sh "$MODDIR/bin/cli.sh" _bg-worker </dev/null >/dev/null 2>&1 &
+    fi
+}
+
+cmd_bg_worker() {
+    ensure_data_dir
+    if [ "${HSG_DRY_RUN:-0}" != "1" ]; then
+        # Tránh 2 worker chạy song song
+        if is_bg_applying; then
+            read -r _cur_wpid < "$APPLYING_FLAG" 2>/dev/null || _cur_wpid=""
+            [ "$_cur_wpid" = "$$" ] || return 0
+        fi
+        printf '%s\n' "$$" > "$APPLYING_FLAG" 2>/dev/null
+    fi
+
+    while [ -s "$APPLY_PENDING_FLAG" ]; do
+        qfile="$DATA_DIR/.apply_batch.$$"
+        mv "$APPLY_PENDING_FLAG" "$qfile" 2>/dev/null || break
+
+        do_eng_apply=0
+        do_eng_clear=0
+        do_eng_adblock=0
+        client_macs=""
+        do_bat_apply=0
+        do_bat_force=0
+        do_bat_restore=0
+        do_daemon=0
+
+        while IFS= read -r task_line; do
+            case "$task_line" in
+                engine_apply) do_eng_apply=1; do_eng_clear=0; do_daemon=1 ;;
+                engine_clear) do_eng_clear=1; do_eng_apply=0 ;;
+                engine_adblock) do_eng_adblock=1 ;;
+                engine_client:*)
+                    _cm="${task_line#engine_client:}"
+                    case " $client_macs " in *" $_cm "*) ;; *) client_macs="$client_macs $_cm" ;; esac
+                    ;;
+                bat_apply) do_bat_apply=1; do_bat_restore=0; do_daemon=1 ;;
+                bat_force) do_bat_force=1; do_bat_restore=0; do_daemon=1 ;;
+                bat_restore) do_bat_restore=1; do_bat_apply=0; do_bat_force=0 ;;
+                ensure_daemon) do_daemon=1 ;;
+            esac
+        done < "$qfile"
+        rm -f "$qfile" 2>/dev/null
+
+        if [ "$do_eng_clear" = "1" ]; then
+            sh "$MODDIR/bin/engine.sh" clear-all >/dev/null 2>&1 || true
+        elif [ "$do_eng_apply" = "1" ]; then
+            sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1 || true
+        else
+            if [ "$do_eng_adblock" = "1" ]; then
+                sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1 || true
+            fi
+            for _cm in $client_macs; do
+                sh "$MODDIR/bin/engine.sh" client-update "$_cm" >/dev/null 2>&1 || true
+            done
+        fi
+
+        if [ "$do_bat_restore" = "1" ]; then
+            sh "$MODDIR/bin/battery.sh" restore >/dev/null 2>&1 || true
+        elif [ "$do_bat_force" = "1" ]; then
+            sh "$MODDIR/bin/battery.sh" force-apply >/dev/null 2>&1 || true
+        elif [ "$do_bat_apply" = "1" ]; then
+            sh "$MODDIR/bin/battery.sh" apply >/dev/null 2>&1 || true
+        fi
+
+        if [ "$do_daemon" = "1" ]; then
+            ensure_daemon_running
+        fi
+    done
+
+    rm -f "$APPLYING_FLAG" 2>/dev/null
+    return 0
+}
+
 cmd_save_config_b64() {
     b64="$1"
     [ -n "$b64" ] || { echo '{"ok":false,"error":"empty payload"}'; exit 1; }
@@ -329,6 +527,7 @@ cmd_save_config_b64() {
     tmp_in="$DATA_DIR/.cfg_in.$$"
     if printf '%s' "$b64" | base64 -d > "$tmp_in" 2>/dev/null; then
         load_config
+        net_prev="${ENABLED}:${HOTSPOT_IFACE}:${SPEED_LIMIT_ENABLED}:${SPEED_LIMIT_SCOPE}:${DOWNLOAD_KBPS}:${UPLOAD_KBPS}:${THROTTLE_KBPS}:${APP_TIKTOK}:${APP_YOUTUBE}:${APP_FACEBOOK}:${APP_INSTAGRAM}:${APP_NETFLIX}:${APP_TWITCH}:${APP_SHOPEE_LIVE}:${APP_BILIBILI}:${CUSTOM_DOMAINS}:${CUSTOM_DOMAINS_MODE}:${ADBLOCK_LOCAL_ENABLED}:${ADBLOCK_HOSTS_ENABLED}:${ADBLOCK_CUSTOM_DOMAINS}:${ADBLOCK_CUSTOM_DISABLED}:${UPSTREAM_DNS}:${BLOCK_IPV6_DNS}:${BLOCK_QUIC}:${BLOCK_DOT}:${FILTER_IPV6}:${DISABLE_TETHER_OFFLOAD}:${BLOCK_LOCAL_APPS}:${BLOCKED_MACS}:${WHITELIST_MACS}:${CLIENT_LIMITS}"
         bat_prev="${BAT_OPT_ENABLED}:${BAT_PROFILE}:${BAT_AGGRESSIVE_DOZE}:${BAT_CPU_POWER_CAP}:${BAT_DISABLE_BG_SCAN}:${BAT_APP_STANDBY_RESTRICT}:${BAT_GMS_DOZE}:${HOTSPOT_COOL_MODE}:${BAT_HOTSPOT_SAVER}:${BAT_ALWAYS_BATTERY_SAVER}:${BAT_SCREEN_OFF_SLEEP}:${BAT_CHARGE_LIMIT_ENABLED}:${BAT_CHARGE_LIMIT_PCT}:${BAT_THERMAL_GUARD}:${BAT_MAX_TEMP_C}:${BAT_THERMAL_PAUSE_CHARGE}:${BAT_THERMAL_KEEP_CHARGING}"
         while IFS='=' read -r key val; do
             case "$key" in
@@ -400,14 +599,19 @@ cmd_save_config_b64() {
         done < "$tmp_in"
         rm -f "$tmp_in"
         write_current_config
+        rm -f "$PDNS_CACHE_FILE" 2>/dev/null
         log_msg "Đã lưu cấu hình H&B mới từ WebUI."
-        sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
+
+        net_now="${ENABLED}:${HOTSPOT_IFACE}:${SPEED_LIMIT_ENABLED}:${SPEED_LIMIT_SCOPE}:${DOWNLOAD_KBPS}:${UPLOAD_KBPS}:${THROTTLE_KBPS}:${APP_TIKTOK}:${APP_YOUTUBE}:${APP_FACEBOOK}:${APP_INSTAGRAM}:${APP_NETFLIX}:${APP_TWITCH}:${APP_SHOPEE_LIVE}:${APP_BILIBILI}:${CUSTOM_DOMAINS}:${CUSTOM_DOMAINS_MODE}:${ADBLOCK_LOCAL_ENABLED}:${ADBLOCK_HOSTS_ENABLED}:${ADBLOCK_CUSTOM_DOMAINS}:${ADBLOCK_CUSTOM_DISABLED}:${UPSTREAM_DNS}:${BLOCK_IPV6_DNS}:${BLOCK_QUIC}:${BLOCK_DOT}:${FILTER_IPV6}:${DISABLE_TETHER_OFFLOAD}:${BLOCK_LOCAL_APPS}:${BLOCKED_MACS}:${WHITELIST_MACS}:${CLIENT_LIMITS}"
         bat_now="${BAT_OPT_ENABLED}:${BAT_PROFILE}:${BAT_AGGRESSIVE_DOZE}:${BAT_CPU_POWER_CAP}:${BAT_DISABLE_BG_SCAN}:${BAT_APP_STANDBY_RESTRICT}:${BAT_GMS_DOZE}:${HOTSPOT_COOL_MODE}:${BAT_HOTSPOT_SAVER}:${BAT_ALWAYS_BATTERY_SAVER}:${BAT_SCREEN_OFF_SLEEP}:${BAT_CHARGE_LIMIT_ENABLED}:${BAT_CHARGE_LIMIT_PCT}:${BAT_THERMAL_GUARD}:${BAT_MAX_TEMP_C}:${BAT_THERMAL_PAUSE_CHARGE}:${BAT_THERMAL_KEEP_CHARGING}"
-        if [ "$bat_now" != "$bat_prev" ]; then
-            sh "$MODDIR/bin/battery.sh" apply >/dev/null 2>&1
-        fi
-        ensure_daemon_running
-        echo '{"ok":true}'
+
+        tasks=""
+        [ "$net_now" != "$net_prev" ] && tasks="$tasks engine_apply"
+        [ "$bat_now" != "$bat_prev" ] && tasks="$tasks bat_apply"
+        [ -z "$tasks" ] && tasks="ensure_daemon"
+        # shellcheck disable=SC2086
+        enqueue_bg_tasks $tasks
+        echo '{"ok":true,"async":true}'
     else
         rm -f "$tmp_in"
         echo '{"ok":false,"error":"base64 decode failed"}'
@@ -445,8 +649,8 @@ cmd_client_action() {
             ;;
     esac
     write_current_config
-    sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
-    echo '{"ok":true}'
+    enqueue_bg_tasks engine_apply
+    echo '{"ok":true,"async":true}'
 }
 
 cmd_client_limit() {
@@ -473,9 +677,9 @@ cmd_client_limit() {
             ;;
     esac
     write_current_config
-    # Áp dụng tức thì vào nhánh tc HTB riêng của MAC mà không làm rớt mạng các máy khác!
-    sh "$MODDIR/bin/engine.sh" client-update "$mac" >/dev/null 2>&1
-    echo '{"ok":true}'
+    # Áp dụng tức thì vào nhánh tc HTB riêng của MAC ở nền (không chặn WebUI, không rớt mạng máy khác!)
+    enqueue_bg_tasks "engine_client:$mac"
+    echo '{"ok":true,"async":true}'
 }
 
 cmd_alias() {
@@ -548,8 +752,8 @@ cmd_adblock_domain() {
             ;;
     esac
     write_current_config
-    sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1
-    echo '{"ok":true}'
+    enqueue_bg_tasks engine_adblock
+    echo '{"ok":true,"async":true}'
 }
 
 cmd_logs() {
@@ -579,7 +783,7 @@ cmd_restart_daemon() {
     else
         nohup sh "$MODDIR/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
     fi
-    sleep 1
+    sleep 0.25 2>/dev/null || true
     echo '{"ok":true}'
 }
 
@@ -588,7 +792,7 @@ cmd_stop_daemon() {
         read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
         if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
             kill "$dpid" 2>/dev/null || true
-            sleep 0.3 2>/dev/null || sleep 1
+            sleep 0.2 2>/dev/null || true
         fi
         rm -f "$PID_FILE"
     fi
@@ -604,7 +808,7 @@ cmd_sync_adblock() {
     if is_dnsmasq_running; then
         dr="true"
     elif [ -r "$DNSMASQ_ERR_FILE" ]; then
-        derr="$(head -n 1 "$DNSMASQ_ERR_FILE" 2>/dev/null || true)"
+        read -r derr < "$DNSMASQ_ERR_FILE" 2>/dev/null || derr=""
     fi
     [ -f "$LOCAL_DNS_FLAG" ] && [ "$dr" = "true" ] && la="true"
     printf '{"ok":true,"dnsmasq_running":%s,"adblock_local_active":%s,"dnsmasq_err":"%s"}\n' \
@@ -623,9 +827,10 @@ cmd_set_private_dns() {
     if [ "${HSG_DRY_RUN:-0}" != "1" ] && command -v settings >/dev/null 2>&1; then
         settings put global private_dns_mode "$mode" >/dev/null 2>&1 || true
     fi
+    rm -f "$PDNS_CACHE_FILE" 2>/dev/null
     log_msg "WebUI: đã chuyển Private DNS hệ thống sang '$mode' để kích hoạt AdBlock 24/7."
-    sh "$MODDIR/bin/engine.sh" sync-adblock >/dev/null 2>&1
-    echo '{"ok":true}'
+    enqueue_bg_tasks engine_adblock
+    echo '{"ok":true,"async":true}'
 }
 
 cmd_dns_test() {
@@ -839,27 +1044,32 @@ cmd_reset_config() {
         chmod 0644 "$CONFIG_FILE" 2>/dev/null
         touch_reload_signal
     fi
+    rm -f "$PDNS_CACHE_FILE" "$DATA_DIR/.bat_applied_state" 2>/dev/null
     log_msg "WebUI: đã đặt lại cấu hình H&B về mặc định v${HSG_VERSION}."
-    sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
-    sh "$MODDIR/bin/battery.sh" apply >/dev/null 2>&1
-    ensure_daemon_running
-    echo '{"ok":true}'
+    enqueue_bg_tasks engine_apply bat_force
+    echo '{"ok":true,"async":true}'
 }
 
 case "$1" in
+    _bg-worker) cmd_bg_worker ;;
     status) cmd_status ;;
     save-config) cmd_save_config_b64 "$2" ;;
     apply)
-        sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
-        ensure_daemon_running
-        echo '{"ok":true}'
+        enqueue_bg_tasks engine_apply
+        echo '{"ok":true,"async":true}'
         ;;
     clear)
-        sh "$MODDIR/bin/engine.sh" clear-all >/dev/null 2>&1
-        echo '{"ok":true}'
+        enqueue_bg_tasks engine_clear
+        echo '{"ok":true,"async":true}'
         ;;
-    sync-adblock) cmd_sync_adblock ;;
-    set-private-dns) cmd_set_private_dns "$2" ;;
+    sync-adblock)
+        rm -f "$PDNS_CACHE_FILE" 2>/dev/null
+        cmd_sync_adblock
+        ;;
+    set-private-dns)
+        rm -f "$PDNS_CACHE_FILE" 2>/dev/null
+        cmd_set_private_dns "$2"
+        ;;
     dns-test) cmd_dns_test "$2" ;;
     inspect) cmd_inspect "$2" ;;
     client) cmd_client_action "$2" "$3" ;;
@@ -867,13 +1077,12 @@ case "$1" in
     alias) cmd_alias "$2" "$3" "$4" ;;
     adblock-domain) cmd_adblock_domain "$2" "$3" ;;
     battery-apply)
-        sh "$MODDIR/bin/battery.sh" apply >/dev/null 2>&1
-        ensure_daemon_running
-        echo '{"ok":true}'
+        enqueue_bg_tasks bat_force
+        echo '{"ok":true,"async":true}'
         ;;
     battery-restore)
-        sh "$MODDIR/bin/battery.sh" restore >/dev/null 2>&1
-        echo '{"ok":true}'
+        enqueue_bg_tasks bat_restore
+        echo '{"ok":true,"async":true}'
         ;;
     thermal-step)
         sh "$MODDIR/bin/battery.sh" thermal-step >/dev/null 2>&1

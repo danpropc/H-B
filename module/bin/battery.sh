@@ -880,17 +880,27 @@ emit_battery_json() {
     compute_thermal_thresholds "$BAT_MAX_TEMP_T" "$hs_chg"
     eff_c="$((TH_EFF_T / 10)).$((TH_EFF_T % 10))"
 
-    curr_ma="$(awk -v c="$curr_ua" 'BEGIN {
-        v = c + 0;
-        if (v > 20000 || v < -20000) v = v / 1000.0;
-        printf "%.0f", v;
-    }')"
-    temp_c="$(awk -v t="$temp_tenths" 'BEGIN { printf "%.1f", (t + 0) / 10.0 }')"
-    volt_mv="$(awk -v v="$volt_uv" 'BEGIN {
-        val = v + 0;
-        if (val > 100000) val = val / 1000.0;
-        printf "%.0f", val;
-    }')"
+    # Pure POSIX shell arithmetic (0 forks thay vì 3 awk)
+    case "$curr_ua" in ''|*[!0-9-]*) curr_ua=0 ;; esac
+    if [ "$curr_ua" -gt 20000 ] || [ "$curr_ua" -lt -20000 ]; then
+        curr_ma=$((curr_ua / 1000))
+    else
+        curr_ma="$curr_ua"
+    fi
+    case "$temp_tenths" in ''|*[!0-9-]*) temp_tenths=0 ;; esac
+    _tabs="$temp_tenths"
+    _tsign=""
+    if [ "$_tabs" -lt 0 ]; then
+        _tsign="-"
+        _tabs=$(( -_tabs ))
+    fi
+    temp_c="${_tsign}$((_tabs / 10)).$((_tabs % 10))"
+    case "$volt_uv" in ''|*[!0-9-]*) volt_uv=0 ;; esac
+    if [ "$volt_uv" -gt 100000 ]; then
+        volt_mv=$((volt_uv / 1000))
+    else
+        volt_mv="$volt_uv"
+    fi
 
     printf '{"capacity":%s,"temp_c":%s,"current_ma":%s,"voltage_mv":%s,"status":"%s","charge_ctrl_supported":%s,"charge_throttle_supported":%s,"charge_paused":%s,"screen_sleep_active":%s,"hotspot_cool_active":%s,"hotspot_charging_shift":%s,"effective_max_temp_c":%s,"thermal_level":%s}' \
         "${cap:-0}" "${temp_c:-0.0}" "${curr_ma:-0}" "${volt_mv:-0}" "$(json_escape "$status")" \
@@ -898,7 +908,10 @@ emit_battery_json() {
         "$([ "$hs_chg" = "1" ] && printf 'true' || printf 'false')" "$eff_c" "${thermal_lvl:-0}"
 }
 
+BAT_STATE_CACHE="$DATA_DIR/.bat_applied_state"
+
 apply_battery_all() {
+    force_all="${1:-0}"
     load_config
     migrate_legacy_once
     if [ "$BAT_OPT_ENABLED" != "1" ]; then
@@ -906,13 +919,66 @@ apply_battery_all() {
         return 0
     fi
 
-    apply_doze
-    apply_cpu_cap
-    apply_bg_scan_tweaks
-    apply_always_battery_saver
-    apply_app_standby_and_gms
+    PREV_DOZE=""
+    PREV_CPU=""
+    PREV_BG=""
+    PREV_SAVER=""
+    PREV_STANDBY=""
+    PREV_GMS=""
+    if [ "$DRY_RUN" != "1" ] && [ "$force_all" != "1" ] && [ -r "$BAT_STATE_CACHE" ]; then
+        # shellcheck disable=SC1090
+        . "$BAT_STATE_CACHE" 2>/dev/null || true
+    fi
+
+    cur_cpu_sig="${BAT_CPU_POWER_CAP}:${BAT_PROFILE}"
+
+    # Chỉ gọi các nhánh Android IPC (settings/device_config/pm/am/appops) khi tùy chọn thực sự đổi!
+    if [ "$DRY_RUN" = "1" ] || [ "$force_all" = "1" ] || [ "$BAT_AGGRESSIVE_DOZE" != "$PREV_DOZE" ]; then
+        apply_doze
+    fi
+    if [ "$DRY_RUN" = "1" ] || [ "$force_all" = "1" ] || [ "$cur_cpu_sig" != "$PREV_CPU" ]; then
+        apply_cpu_cap
+    fi
+    if [ "$DRY_RUN" = "1" ] || [ "$force_all" = "1" ] || [ "$BAT_DISABLE_BG_SCAN" != "$PREV_BG" ]; then
+        apply_bg_scan_tweaks
+    fi
+    if [ "$DRY_RUN" = "1" ] || [ "$force_all" = "1" ] || [ "$BAT_ALWAYS_BATTERY_SAVER" != "$PREV_SAVER" ]; then
+        apply_always_battery_saver
+    fi
+    if [ "$DRY_RUN" = "1" ] || [ "$force_all" = "1" ] || [ "$BAT_APP_STANDBY_RESTRICT" != "$PREV_STANDBY" ] || [ "$BAT_GMS_DOZE" != "$PREV_GMS" ]; then
+        if [ "$DRY_RUN" = "1" ] || [ "$force_all" = "1" ] || [ "$BAT_APP_STANDBY_RESTRICT" != "$PREV_STANDBY" ]; then
+            if [ "$BAT_APP_STANDBY_RESTRICT" = "1" ]; then
+                apply_heavy_standby_buckets
+            elif [ ! -f "$BAT_HS_COOL_STANDBY_FLAG" ]; then
+                restore_app_standby
+            fi
+        fi
+        if [ "$DRY_RUN" = "1" ] || [ "$force_all" = "1" ] || [ "$BAT_GMS_DOZE" != "$PREV_GMS" ]; then
+            if [ "$BAT_GMS_DOZE" = "1" ]; then
+                if [ "$DRY_RUN" = "1" ] || command -v dumpsys >/dev/null 2>&1; then
+                    run_cmd dumpsys deviceidle whitelist -com.google.android.gms || true
+                fi
+            else
+                if [ "$DRY_RUN" = "1" ] || command -v dumpsys >/dev/null 2>&1; then
+                    run_cmd dumpsys deviceidle whitelist +com.google.android.gms || true
+                fi
+            fi
+        fi
+    fi
+
     check_charge_limit
     thermal_step
+
+    if [ "$DRY_RUN" != "1" ]; then
+        cat > "$BAT_STATE_CACHE" <<EOF
+PREV_DOZE="$BAT_AGGRESSIVE_DOZE"
+PREV_CPU="$cur_cpu_sig"
+PREV_BG="$BAT_DISABLE_BG_SCAN"
+PREV_SAVER="$BAT_ALWAYS_BATTERY_SAVER"
+PREV_STANDBY="$BAT_APP_STANDBY_RESTRICT"
+PREV_GMS="$BAT_GMS_DOZE"
+EOF
+    fi
 
     : > "$BAT_APPLIED_FLAG" 2>/dev/null
     log_msg "H&B Pin Cực Hạn 24/7 & Thermal Guard 4 cấp [max=${BAT_MAX_TEMP_C}°C, keep_chg=${BAT_THERMAL_KEEP_CHARGING}, cool_hs=${HOTSPOT_COOL_MODE}, profile=${BAT_PROFILE}, 120Hz=preserved]"
@@ -944,12 +1010,13 @@ restore_battery_all() {
         set_charging_state enable || true
         rm -f "$BAT_CHARGE_PAUSED_FLAG" 2>/dev/null
     fi
-    rm -f "$BAT_APPLIED_FLAG" "$BAT_THERMAL_STATE_FILE" "$GPU_MAX_BACKUP_FILE" "$CHG_CURR_BACKUP_FILE" "$USB_CURR_BACKUP_FILE" "$HOTSPOT_ACTIVE_FLAG" "$BAT_HS_COOL_FLAG" "$BAT_HS_COOL_STANDBY_FLAG" 2>/dev/null
+    rm -f "$BAT_APPLIED_FLAG" "$BAT_STATE_CACHE" "$BAT_THERMAL_STATE_FILE" "$GPU_MAX_BACKUP_FILE" "$CHG_CURR_BACKUP_FILE" "$USB_CURR_BACKUP_FILE" "$HOTSPOT_ACTIVE_FLAG" "$BAT_HS_COOL_FLAG" "$BAT_HS_COOL_STANDBY_FLAG" 2>/dev/null
     log_msg "Đã khôi phục toàn bộ thiết lập pin & nhiệt độ về mặc định hệ thống (bao gồm tần số quét gốc)."
 }
 
 case "$1" in
-    apply) apply_battery_all ;;
+    apply) apply_battery_all 0 ;;
+    force-apply) apply_battery_all 1 ;;
     restore) restore_battery_all ;;
     migrate) migrate_legacy_once ;;
     hotspot-on) apply_hotspot_saver ;;
@@ -960,7 +1027,7 @@ case "$1" in
     check-charge) check_charge_limit ;;
     stats) emit_battery_json; printf '\n' ;;
     *)
-        echo "Usage: $0 {apply|restore|migrate|hotspot-on|hotspot-off|screen-off|screen-on|thermal-step|check-charge|stats}" >&2
+        echo "Usage: $0 {apply|force-apply|restore|migrate|hotspot-on|hotspot-off|screen-off|screen-on|thermal-step|check-charge|stats}" >&2
         exit 1
         ;;
 esac

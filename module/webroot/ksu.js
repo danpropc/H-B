@@ -78,8 +78,9 @@
   // Browser Preview Mock Backend (chỉ kích hoạt khi mở ngoài KernelSU WebView)
   // =========================================================================
   const mockState = {
-    version: '2.0.1',
+    version: '2.0.2',
     brand: 'H&B',
+    applying: false,
     daemon_running: true,
     daemon_mode: 'event_driven',
     dnsmasq_running: true,

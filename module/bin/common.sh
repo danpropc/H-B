@@ -19,11 +19,14 @@ DNSMASQ_ERR_FILE="$DATA_DIR/dnsmasq.err"
 DNSMASQ_GID_FILE="$DATA_DIR/dnsmasq.gid"
 CAPS_CACHE_FILE="$DATA_DIR/caps.cache"
 HOSTS_CACHE_FILE="$DATA_DIR/hosts_count.cache"
+PDNS_CACHE_FILE="$DATA_DIR/.pdns.cache"
+APPLYING_FLAG="$DATA_DIR/.applying"
+APPLY_PENDING_FLAG="$DATA_DIR/.apply_pending"
 DNSMASQ_PORT="5354"
 HOSTS_FILE="${HSG_HOSTS_FILE:-/system/etc/hosts}"
 ADBLOCK_BASE_FILE="${MODDIR:-/data/adb/modules/hotspot_guard}/bin/adblock_base.conf"
 LOCK_DIR="$DATA_DIR/.lock"
-HSG_VERSION="2.0.1"
+HSG_VERSION="2.0.2"
 
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
 
@@ -738,13 +741,32 @@ get_private_dns_mode() {
         printf '%s' "$HSG_MOCK_PRIVATE_DNS"
         return 0
     fi
+    _pd_now=0
+    if [ -r /proc/uptime ]; then
+        read -r _pd_up _ < /proc/uptime 2>/dev/null || _pd_up=0
+        _pd_now="${_pd_up%%.*}"
+        case "$_pd_now" in ''|*[!0-9]*) _pd_now=0 ;; esac
+    fi
+    if [ "${1:-}" != "fresh" ] && [ "$_pd_now" -gt 0 ] && [ -r "$PDNS_CACHE_FILE" ]; then
+        read -r _pd_ts _pd_val < "$PDNS_CACHE_FILE" 2>/dev/null || true
+        case "$_pd_ts" in ''|*[!0-9]*) _pd_ts=0 ;; esac
+        if [ $((_pd_now - _pd_ts)) -ge 0 ] && [ $((_pd_now - _pd_ts)) -lt 45 ] && [ -n "$_pd_val" ]; then
+            printf '%s' "$_pd_val"
+            return 0
+        fi
+    fi
+    _pd_res="opportunistic"
     if command -v settings >/dev/null 2>&1; then
         pmode="$(settings get global private_dns_mode 2>/dev/null || true)"
         case "$pmode" in
-            hostname|opportunistic|off) printf '%s' "$pmode"; return 0 ;;
+            hostname|opportunistic|off) _pd_res="$pmode" ;;
         esac
     fi
-    printf 'opportunistic'
+    if [ "$_pd_now" -gt 0 ]; then
+        ensure_data_dir
+        printf '%s %s\n' "$_pd_now" "$_pd_res" > "$PDNS_CACHE_FILE" 2>/dev/null
+    fi
+    printf '%s' "$_pd_res"
 }
 
 find_dnsmasq_bin() {
@@ -1198,9 +1220,19 @@ EOF
     fi
 }
 
+_HSG_CR="$(printf '\r')"
+
 json_escape() {
-    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r' | awk '{
-        if (NR > 1) printf "\\n";
-        printf "%s", $0;
-    }'
+    case "$1" in
+        *'"'*|*'\\'*|*'	'*|*"$_HSG_CR"*|*'
+'*)
+            printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr -d '\r' | awk '{
+                if (NR > 1) printf "\\n";
+                printf "%s", $0;
+            }'
+            ;;
+        *)
+            printf '%s' "$1"
+            ;;
+    esac
 }

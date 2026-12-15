@@ -57,6 +57,7 @@ assert 'cfgHotspotCoolMode' in c.ids, "Missing Hotspot Cool Mode UI"
 assert 'navDevicesBadge' in c.ids and 'clientList' in c.ids, "Missing Devices tab controls"
 assert 'btnDnsTest' in c.ids and 'inspectBox' in c.ids and 'btnManualMacApply' in c.ids, "Missing no-terminal WebUI diagnostic/device controls"
 assert 'rangePollInterval' in c.ids and 'btnRefreshCaps' in c.ids and 'btnSyncAdblock' in c.ids, "Missing system/adblock controls"
+assert 'applyingBadge' in c.ids, "Missing non-blocking applying indicator badge"
 assert 'cfgBat60Hz' not in c.ids and 'cfgThermal60Hz' not in c.ids, "60Hz controls must be completely removed!"
 PYEOF
 python3 - "$MOD_DIR/webroot/style.css" <<'PYEOF'
@@ -68,6 +69,7 @@ body = m.group(1)
 assert 'opacity: 0' in body, ".save-bar must set opacity: 0 when hidden so it never covers .bottom-nav"
 assert 'visibility: hidden' in body, ".save-bar must set visibility: hidden when hidden"
 assert 'pointer-events: none' in body, ".save-bar must set pointer-events: none when hidden"
+assert 'backdrop-filter' not in css, "backdrop-filter should be avoided on Android WebView for smooth 120Hz scrolling"
 PYEOF
 ! grep -rn "peak_refresh_rate 60" "$MOD_DIR" || fail "Found forbidden 60Hz lock (peak_refresh_rate 60)"
 ! grep -rn "min_refresh_rate 60" "$MOD_DIR" || fail "Found forbidden 60Hz lock (min_refresh_rate 60)"
@@ -246,20 +248,29 @@ STRICT_OUT="$(HSG_DRY_RUN=1 HSG_MOCK_PRIVATE_DNS=hostname HSG_DATA_DIR="$HSG_DAT
 ! printf '%s\n' "$STRICT_OUT" | grep -q -- "-t nat -A HSG_LOCAL_DNS" || fail "Strict Private DNS mode must skip local NAT OUTPUT redirect!"
 pass "24/7 Local AdBlock, Private DNS guard, Fast-Path & instant tc class change verified"
 
-echo "=== 6. CLI JSON API v2.0.1 tests (aliases, adblock-domain & status) ==="
+echo "=== 6. CLI JSON API v2.0.2 tests (aliases, adblock-domain, async apply & status) ==="
 B64_ALIAS="$(printf 'Laptop làm việc' | base64 | tr -d '\n')"
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" alias set dc:a6:32:44:55:66 "$B64_ALIAS" >/dev/null
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" adblock-domain add promo.badsite.com >/dev/null
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" adblock-domain toggle promo.badsite.com >/dev/null
 save_config_kv "BAT_MAX_TEMP_C" "38.5"
 
+# Verify 0-fork json_escape handles normal & special characters accurately
+[ "$(json_escape 'simple_value-123')" = "simple_value-123" ] || fail "json_escape fast path failed"
+[ "$(json_escape 'a"b\c')" = 'a\"b\\c' ] || fail "json_escape special chars failed: $(json_escape 'a"b\c')"
+
+# Verify save-config returns async JSON cleanly
+B64_CFG="$(printf 'BAT_MAX_TEMP_C=38.5\nPOLL_INTERVAL=12\n' | base64 | tr -d '\n')"
+HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" save-config "$B64_CFG" | grep -q '"async":true' || fail "save-config should return async:true"
+
 printf '325\n' > "$HSG_BAT_DIR/temp"
 STATUS_JSON="$(HSG_MOCK_PRIVATE_DNS=opportunistic HSG_FORCE_IFACE=ap0 HSG_MOCK_CLIENTS="$MOCK_CLIENTS" HSG_DATA_DIR="$HSG_DATA_DIR" HSG_HOSTS_FILE="$HSG_HOSTS_FILE" HSG_BAT_DIR="$HSG_BAT_DIR" sh "$MOD_DIR/bin/cli.sh" status)"
 printf '%s' "$STATUS_JSON" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
-assert d['version'] == '2.0.1', d['version']
+assert d['version'] == '2.0.2', d['version']
 assert d['brand'] == 'H&B', d['brand']
+assert 'applying' in d and isinstance(d['applying'], bool), d
 assert d['base_adblock_count'] >= 120
 assert d['private_dns_mode'] == 'opportunistic'
 assert d['private_dns_strict'] is False
@@ -267,12 +278,17 @@ assert d['aliases'].get('dc:a6:32:44:55:66') == 'Laptop làm việc', d['aliases
 macbook = [c for c in d['clients'] if c['mac'] == 'dc:a6:32:44:55:66'][0]
 assert macbook['alias'] == 'Laptop làm việc'
 assert d['config']['BAT_MAX_TEMP_C'] == 38.5
+assert d['config']['POLL_INTERVAL'] == 12
 assert d['config']['ADBLOCK_LOCAL_ENABLED'] == 1
 assert d['config']['HOTSPOT_COOL_MODE'] == 1
 assert 'promo.badsite.com' in d['config']['ADBLOCK_CUSTOM_DISABLED']
 assert 'BAT_REFRESH_60HZ' not in d['config']
 assert 'BAT_THERMAL_60HZ' not in d['config']
-" || fail "Invalid v2.0.1 status JSON: $STATUS_JSON"
+assert d['battery']['capacity'] == 82
+assert d['battery']['temp_c'] == 32.5
+assert d['battery']['current_ma'] == -240
+assert d['battery']['voltage_mv'] == 3950
+" || fail "Invalid v2.0.2 status JSON: $STATUS_JSON"
 
 # Test new no-terminal CLI endpoints (dns-test, inspect, sync-adblock, set-private-dns, refresh-caps, thermal-step, migrate-legacy)
 DNS_TEST_JSON="$(HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" HSG_HOSTS_FILE="$HSG_HOSTS_FILE" sh "$MOD_DIR/bin/cli.sh" dns-test doubleclick.net)"
@@ -303,11 +319,11 @@ if command -v ip >/dev/null 2>&1; then
     HSG_NO_CAPS_CACHE=1 check_capabilities
     [ "$CAP_IP_MONITOR" = "1" ] || fail "CAP_IP_MONITOR should be 1 when ip monitor is available (got $CAP_IP_MONITOR)"
 fi
-pass "cli.sh v2.0.1 JSON API, no-terminal endpoints & CAP_IP_MONITOR verified"
+pass "cli.sh v2.0.2 JSON API, async worker, 0-fork battery telemetry & CAP_IP_MONITOR verified"
 
-echo "=== 7. Build & verify flashable KernelSU H&B v2.0.1 ZIP ==="
+echo "=== 7. Build & verify flashable KernelSU H&B v2.0.2 ZIP ==="
 sh "$ROOT_DIR/build.sh"
-ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.1.zip"
+ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.2.zip"
 [ -f "$ZIP_FILE" ] || fail "ZIP file not generated: $ZIP_FILE"
 unzip -t "$ZIP_FILE" >/dev/null || fail "ZIP integrity check failed"
 ZIP_LIST="$(unzip -Z1 "$ZIP_FILE")"
@@ -315,7 +331,7 @@ for req in module.prop customize.sh service.sh action.sh uninstall.sh system/bin
     printf '%s\n' "$ZIP_LIST" | grep -qx "$req" || fail "Missing required entry in ZIP: $req"
 done
 ! grep -rn "$(printf '\r')" "$MOD_DIR" || fail "Found CRLF line endings in module files"
-pass "Flashable KernelSU H&B v2.0.1 ZIP archive structure, integrity & LF line endings verified!"
+pass "Flashable KernelSU H&B v2.0.2 ZIP archive structure, integrity & LF line endings verified!"
 
 echo ""
-echo "ALL H&B v2.0.1 TESTS PASSED SUCCESSFULLY!"
+echo "ALL H&B v2.0.2 TESTS PASSED SUCCESSFULLY!"

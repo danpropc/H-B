@@ -77,15 +77,21 @@ restore_tether_offload() {
 
 kill_orphan_dnsmasq() {
     [ "$DRY_RUN" = "1" ] && return 0
-    for pdir in /proc/[0-9]*; do
-        [ -r "$pdir/cmdline" ] || continue
-        pid="${pdir##*/}"
+    pids=""
+    if command -v pidof >/dev/null 2>&1; then
+        pids="$(pidof dnsmasq 2>/dev/null || true)"
+    elif command -v pgrep >/dev/null 2>&1; then
+        pids="$(pgrep -x dnsmasq 2>/dev/null || true)"
+    fi
+    [ -n "$pids" ] || return 0
+    for pid in $pids; do
         [ "$pid" = "$$" ] && continue
-        cmdline="$(tr '\0' ' ' < "$pdir/cmdline" 2>/dev/null || true)"
+        [ -r "/proc/$pid/cmdline" ] || continue
+        cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
         case "$cmdline" in
-            *dnsmasq*"$DNSMASQ_CONF_FILE"*)
+            *"$DNSMASQ_CONF_FILE"*)
                 kill "$pid" 2>/dev/null || true
-                sleep 0.2 2>/dev/null || sleep 1
+                sleep 0.15 2>/dev/null || sleep 1
                 kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
                 ;;
         esac
@@ -449,6 +455,68 @@ apply_nat_dns_redirect() {
 flush_hotspot_ipt_family() {
     ipt="$1"
     [ "$DRY_RUN" = "1" ] || command -v "$ipt" >/dev/null 2>&1 || return 0
+
+    # Fast batch flush bằng iptables-save + iptables-restore --noflush (1 syscall thay vì ~35 fork)
+    if [ "$DRY_RUN" != "1" ] && command -v "${ipt}-save" >/dev/null 2>&1 && command -v "${ipt}-restore" >/dev/null 2>&1; then
+        flush_script="$("${ipt}-save" 2>/dev/null | awk -v is_v6="$([ "$ipt" = "ip6tables" ] && echo 1 || echo 0)" '
+            BEGIN {
+                tbl = "";
+                hs_re = "^HSG_(FWD_IN|FWD_OUT|DPI|DNS|UL_LIMIT|INPUT_ALLOW|V6_DNS|LOCAL|MANGLE_IN|MANGLE_OUT|MANGLE_DPI|MARK_THR|NAT_DNS)$";
+            }
+            /^\*(filter|mangle|nat)$/ {
+                tbl = substr($0, 2);
+                next;
+            }
+            /^:/ {
+                if (is_v6 == 1 && tbl == "nat") next;
+                ch = substr($1, 2);
+                if (ch ~ hs_re) {
+                    chains[tbl, ch] = 1;
+                    has_tbl[tbl] = 1;
+                }
+                next;
+            }
+            /^-A / {
+                if (is_v6 == 1 && tbl == "nat") next;
+                if ($0 ~ / -j HSG_(FWD_IN|FWD_OUT|DPI|DNS|UL_LIMIT|INPUT_ALLOW|V6_DNS|LOCAL|MANGLE_|MARK_THR|NAT_DNS)($| )/) {
+                    if ($2 ~ /^(FORWARD|tetherctrl_FORWARD|INPUT|OUTPUT|POSTROUTING|PREROUTING)$/) {
+                        d = $0;
+                        sub(/^-A /, "-D ", d);
+                        dels[tbl] = dels[tbl] d "\n";
+                        has_tbl[tbl] = 1;
+                    }
+                }
+            }
+            END {
+                split("filter mangle nat", tlist, " ");
+                for (i = 1; i <= 3; i++) {
+                    t = tlist[i];
+                    if (!has_tbl[t]) continue;
+                    print "*" t;
+                    if (dels[t] != "") printf "%s", dels[t];
+                    for (k in chains) {
+                        split(k, p, SUBSEP);
+                        if (p[1] == t) {
+                            print "-F " p[2];
+                        }
+                    }
+                    for (k in chains) {
+                        split(k, p, SUBSEP);
+                        if (p[1] == t) {
+                            print "-X " p[2];
+                        }
+                    }
+                    print "COMMIT";
+                }
+            }
+        ')"
+        if [ -z "$flush_script" ]; then
+            return 0
+        fi
+        if printf '%s\n' "$flush_script" | "${ipt}-restore" -w --noflush 2>/dev/null || printf '%s\n' "$flush_script" | "${ipt}-restore" --noflush 2>/dev/null; then
+            return 0
+        fi
+    fi
 
     for tbl_chain in "filter:FORWARD" "filter:tetherctrl_FORWARD" "filter:INPUT" "filter:OUTPUT" "mangle:FORWARD" "mangle:POSTROUTING" "nat:PREROUTING"; do
         tbl="${tbl_chain%%:*}"
@@ -921,12 +989,38 @@ apply_ipt_rules_family() {
     fi
 
     if [ "$need_ipt_dns_string" = "1" ]; then
-        for dom in $blocked_domains; do
-            dns_hex="$(domain_to_dns_hex "$dom")"
-            [ -n "$dns_hex" ] || continue
-            run_cmd "$ipt" -w -t filter -A HSG_DNS -p udp -m string --algo bm --from 28 --to 256 --hex-string "$dns_hex" -j DROP 2>/dev/null
-            run_cmd "$ipt" -w -t filter -A HSG_DNS -p tcp -m string --algo bm --from 40 --to 256 --hex-string "$dns_hex" -j DROP 2>/dev/null
-        done
+        dns_batched=0
+        if [ "$DRY_RUN" != "1" ] && command -v "${ipt}-restore" >/dev/null 2>&1; then
+            dns_batch="$(printf '%s\n' "$blocked_domains" | tr ' ' '\n' | awk '
+                BEGIN { print "*filter" }
+                NF {
+                    n = split($0, parts, ".");
+                    hex = "";
+                    for (i = 1; i <= n; i++) {
+                        len = length(parts[i]);
+                        if (len == 0 || len > 63) continue;
+                        hex = hex sprintf("|%02x|%s", len, parts[i]);
+                    }
+                    if (hex != "") {
+                        hex = hex "|00|";
+                        print "-A HSG_DNS -p udp -m string --algo bm --from 28 --to 256 --hex-string \"" hex "\" -j DROP";
+                        print "-A HSG_DNS -p tcp -m string --algo bm --from 40 --to 256 --hex-string \"" hex "\" -j DROP";
+                    }
+                }
+                END { print "COMMIT" }
+            ')"
+            if printf '%s\n' "$dns_batch" | "${ipt}-restore" -w --noflush 2>/dev/null || printf '%s\n' "$dns_batch" | "${ipt}-restore" --noflush 2>/dev/null; then
+                dns_batched=1
+            fi
+        fi
+        if [ "$dns_batched" != "1" ]; then
+            for dom in $blocked_domains; do
+                dns_hex="$(domain_to_dns_hex "$dom")"
+                [ -n "$dns_hex" ] || continue
+                run_cmd "$ipt" -w -t filter -A HSG_DNS -p udp -m string --algo bm --from 28 --to 256 --hex-string "$dns_hex" -j DROP 2>/dev/null
+                run_cmd "$ipt" -w -t filter -A HSG_DNS -p tcp -m string --algo bm --from 40 --to 256 --hex-string "$dns_hex" -j DROP 2>/dev/null
+            done
+        fi
         run_cmd "$ipt" -w -t filter -A HSG_FWD_IN -p udp --dport 53 -j HSG_DNS 2>/dev/null
         run_cmd "$ipt" -w -t filter -A HSG_FWD_IN -p tcp --dport 53 -j HSG_DNS 2>/dev/null
     fi
@@ -943,10 +1037,26 @@ apply_ipt_rules_family() {
     # --- 6. Chặn TLS SNI / HTTP (Layer 2) trong chuỗi HSG_DPI — CHỈ QUÉT 5 GÓI ĐẦU (xt_connbytes) ---
     if [ "$has_blocked" = "1" ] && { [ "$CAP_STRING" = "1" ] || [ "$DRY_RUN" = "1" ]; }; then
         run_cmd "$ipt" -w -t filter -N HSG_DPI 2>/dev/null
-        for dom in $blocked_domains; do
-            add_reject_tcp "$ipt" -t filter -A HSG_DPI -p tcp --dport 443 -m string --algo bm --from 40 --to 512 --string "$dom"
-            add_reject_tcp "$ipt" -t filter -A HSG_DPI -p tcp --dport 80 -m string --algo bm --from 40 --to 360 --string "$dom"
-        done
+        dpi_batched=0
+        if [ "$DRY_RUN" != "1" ] && command -v "${ipt}-restore" >/dev/null 2>&1; then
+            dpi_batch="$(printf '%s\n' "$blocked_domains" | tr ' ' '\n' | awk '
+                BEGIN { print "*filter" }
+                NF {
+                    print "-A HSG_DPI -p tcp --dport 443 -m string --algo bm --from 40 --to 512 --string \"" $0 "\" -j REJECT --reject-with tcp-reset";
+                    print "-A HSG_DPI -p tcp --dport 80 -m string --algo bm --from 40 --to 360 --string \"" $0 "\" -j REJECT --reject-with tcp-reset";
+                }
+                END { print "COMMIT" }
+            ')"
+            if printf '%s\n' "$dpi_batch" | "${ipt}-restore" -w --noflush 2>/dev/null || printf '%s\n' "$dpi_batch" | "${ipt}-restore" --noflush 2>/dev/null; then
+                dpi_batched=1
+            fi
+        fi
+        if [ "$dpi_batched" != "1" ]; then
+            for dom in $blocked_domains; do
+                add_reject_tcp "$ipt" -t filter -A HSG_DPI -p tcp --dport 443 -m string --algo bm --from 40 --to 512 --string "$dom"
+                add_reject_tcp "$ipt" -t filter -A HSG_DPI -p tcp --dport 80 -m string --algo bm --from 40 --to 360 --string "$dom"
+            done
+        fi
         add_dpi_jump "$ipt" filter HSG_FWD_IN HSG_DPI
     fi
 
@@ -969,10 +1079,26 @@ apply_ipt_rules_family() {
         run_cmd "$ipt" -w -t mangle -A HSG_MANGLE_IN -j CONNMARK --restore-mark --mask "${HSG_FWMARK_MASK}" 2>/dev/null
         run_cmd "$ipt" -w -t mangle -A HSG_MANGLE_IN -m mark --mark "${HSG_FWMARK}/${HSG_FWMARK_MASK}" -j RETURN 2>/dev/null
 
-        for dom in $throttled_domains; do
-            run_cmd "$ipt" -w -t mangle -A HSG_MANGLE_DPI -p tcp --dport 443 -m string --algo bm --from 40 --to 512 --string "$dom" -j HSG_MARK_THR 2>/dev/null
-            run_cmd "$ipt" -w -t mangle -A HSG_MANGLE_DPI -p tcp --dport 80 -m string --algo bm --from 40 --to 360 --string "$dom" -j HSG_MARK_THR 2>/dev/null
-        done
+        mangle_batched=0
+        if [ "$DRY_RUN" != "1" ] && command -v "${ipt}-restore" >/dev/null 2>&1; then
+            mangle_batch="$(printf '%s\n' "$throttled_domains" | tr ' ' '\n' | awk '
+                BEGIN { print "*mangle" }
+                NF {
+                    print "-A HSG_MANGLE_DPI -p tcp --dport 443 -m string --algo bm --from 40 --to 512 --string \"" $0 "\" -j HSG_MARK_THR";
+                    print "-A HSG_MANGLE_DPI -p tcp --dport 80 -m string --algo bm --from 40 --to 360 --string \"" $0 "\" -j HSG_MARK_THR";
+                }
+                END { print "COMMIT" }
+            ')"
+            if printf '%s\n' "$mangle_batch" | "${ipt}-restore" -w --noflush 2>/dev/null || printf '%s\n' "$mangle_batch" | "${ipt}-restore" --noflush 2>/dev/null; then
+                mangle_batched=1
+            fi
+        fi
+        if [ "$mangle_batched" != "1" ]; then
+            for dom in $throttled_domains; do
+                run_cmd "$ipt" -w -t mangle -A HSG_MANGLE_DPI -p tcp --dport 443 -m string --algo bm --from 40 --to 512 --string "$dom" -j HSG_MARK_THR 2>/dev/null
+                run_cmd "$ipt" -w -t mangle -A HSG_MANGLE_DPI -p tcp --dport 80 -m string --algo bm --from 40 --to 360 --string "$dom" -j HSG_MARK_THR 2>/dev/null
+            done
+        fi
         add_dpi_jump "$ipt" mangle HSG_MANGLE_IN HSG_MANGLE_DPI
 
         run_cmd "$ipt" -w -t mangle -A HSG_MANGLE_OUT -j CONNMARK --restore-mark --mask "${HSG_FWMARK_MASK}" 2>/dev/null

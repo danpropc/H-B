@@ -147,9 +147,26 @@
   let prevStats = null;
   let toastTimer = null;
   let editingAliasMac = null;
+  let activeTab = 'dashboard';
+  let isFetchingStatus = false;
+  let isMutating = false;
+  let pollTimer = null;
   const clientDraftSliders = {};
+  const renderCache = {
+    apps: '',
+    adblock: '',
+    custom: '',
+    clients: '',
+    ifaces: '',
+    caps: '',
+  };
 
   const $ = (id) => document.getElementById(id);
+
+  function setApplyingUI(flag) {
+    const el = $('applyingBadge');
+    if (el) el.classList.toggle('show', Boolean(flag));
+  }
 
   function showToast(msg) {
     const el = $('toastEl');
@@ -270,15 +287,17 @@
   }
 
   function switchTab(target) {
+    activeTab = target || 'dashboard';
     const btns = document.querySelectorAll('.nav-btn');
-    btns.forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === target));
+    btns.forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === activeTab));
     document.querySelectorAll('.tab-panel').forEach((p) => {
-      p.classList.toggle('active', p.id === `tab-${target}`);
+      p.classList.toggle('active', p.id === `tab-${activeTab}`);
     });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (target === 'devices') {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (activeTab === 'devices') {
       fetchLogs();
     }
+    schedulePoll();
   }
 
   function initTabs() {
@@ -303,7 +322,11 @@
 
   function renderAppCards() {
     const list = $('appList');
-    list.innerHTML = '';
+    const sig = APPS.map((a) => `${a.key}:${(draftConfig && draftConfig[a.key]) || 'allow'}`).join('|');
+    if (sig === renderCache.apps) return;
+    renderCache.apps = sig;
+
+    const frag = document.createDocumentFragment();
     APPS.forEach((app) => {
       const mode = (draftConfig && draftConfig[app.key]) || 'allow';
       const item = document.createElement('div');
@@ -322,14 +345,17 @@
           <button class="seg-btn ${mode === 'block' ? 'active-block' : ''}" data-app="${app.key}" data-mode="block">Chặn hẳn</button>
         </div>
       `;
-      list.appendChild(item);
+      frag.appendChild(item);
     });
+    list.innerHTML = '';
+    list.appendChild(frag);
 
     list.querySelectorAll('.seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!draftConfig) return;
         const key = btn.getAttribute('data-app');
         const mode = btn.getAttribute('data-mode');
+        if (draftConfig[key] === mode) return;
         draftConfig[key] = mode;
         setDirty(true);
         renderAppCards();
@@ -340,8 +366,14 @@
   function renderAdblockCustomDomains() {
     const container = $('adblockDomainList');
     if (!container || !serverData || !serverData.config) return;
-    const enabledList = (serverData.config.ADBLOCK_CUSTOM_DOMAINS || '').split(',').filter(Boolean);
-    const disabledList = (serverData.config.ADBLOCK_CUSTOM_DISABLED || '').split(',').filter(Boolean);
+    const enRaw = serverData.config.ADBLOCK_CUSTOM_DOMAINS || '';
+    const disRaw = serverData.config.ADBLOCK_CUSTOM_DISABLED || '';
+    const sig = `${enRaw}||${disRaw}`;
+    if (sig === renderCache.adblock) return;
+    renderCache.adblock = sig;
+
+    const enabledList = enRaw.split(',').filter(Boolean);
+    const disabledList = disRaw.split(',').filter(Boolean);
 
     const items = [
       ...enabledList.map((d) => ({ domain: d, enabled: true })),
@@ -354,6 +386,7 @@
       return;
     }
 
+    const frag = document.createDocumentFragment();
     items.forEach(({ domain, enabled }) => {
       const row = document.createElement('div');
       row.className = `domain-row ${enabled ? '' : 'paused'}`;
@@ -367,19 +400,23 @@
           <button type="button" class="btn btn-sm btn-danger" style="padding:3px 8px;" data-rm-dom="${escapeHtml(domain)}" title="Xóa tên miền">×</button>
         </div>
       `;
-      container.appendChild(row);
+      frag.appendChild(row);
     });
+    container.appendChild(frag);
 
     container.querySelectorAll('[data-toggle-dom]').forEach((inp) => {
       inp.addEventListener('change', async () => {
         const dom = inp.getAttribute('data-toggle-dom');
         inp.disabled = true;
+        setApplyingUI(true);
         const res = await window.KsuBridge.exec(`${CLI} adblock-domain toggle ${dom}`);
         if (res.errno === 0) {
+          renderCache.adblock = '';
           window.KsuBridge.toast(`Đã ${inp.checked ? 'bật chặn' : 'tạm tắt'}: ${dom}`);
           await fetchStatus(false);
         } else {
           inp.disabled = false;
+          setApplyingUI(false);
           showToast('Lỗi cập nhật tên miền chặn');
         }
       });
@@ -389,12 +426,15 @@
       btn.addEventListener('click', async () => {
         const dom = btn.getAttribute('data-rm-dom');
         btn.disabled = true;
+        setApplyingUI(true);
         const res = await window.KsuBridge.exec(`${CLI} adblock-domain remove ${dom}`);
         if (res.errno === 0) {
+          renderCache.adblock = '';
           window.KsuBridge.toast(`Đã xóa khỏi danh sách chặn: ${dom}`);
           await fetchStatus(false);
         } else {
           btn.disabled = false;
+          setApplyingUI(false);
           showToast('Lỗi xóa tên miền chặn');
         }
       });
@@ -404,16 +444,22 @@
   function renderCustomDomains() {
     if (!draftConfig) return;
     const cmode = draftConfig.CUSTOM_DOMAINS_MODE || 'block';
+    const raw = draftConfig.CUSTOM_DOMAINS || '';
+    const sig = `${cmode}||${raw}`;
+    if (sig === renderCache.custom) return;
+    renderCache.custom = sig;
+
     $('btnCustomBlock').className = `seg-btn ${cmode === 'block' ? 'active-block' : ''}`;
     $('btnCustomThrottle').className = `seg-btn ${cmode === 'throttle' ? 'active-throttle' : ''}`;
 
     const container = $('customDomainTags');
-    const domains = (draftConfig.CUSTOM_DOMAINS || '').split(',').filter(Boolean);
+    const domains = raw.split(',').filter(Boolean);
     container.innerHTML = '';
     if (domains.length === 0) {
       container.innerHTML = '<span style="font-size:12px;color:var(--text-muted);">Chưa có tên miền Hotspot tùy chỉnh nào.</span>';
       return;
     }
+    const frag = document.createDocumentFragment();
     domains.forEach((d) => {
       const tag = document.createElement('span');
       tag.className = 'tag';
@@ -431,8 +477,9 @@
       });
       tag.appendChild(txt);
       tag.appendChild(rm);
-      container.appendChild(tag);
+      frag.appendChild(tag);
     });
+    container.appendChild(frag);
   }
 
   function updateSpeedUI() {
@@ -629,7 +676,7 @@
   function renderDashboardAndSettings() {
     if (!serverData || !draftConfig) return;
 
-    $('versionLabel').textContent = `Hotspot and Battery manager • v${serverData.version || '2.0.1'}`;
+    $('versionLabel').textContent = `Hotspot and Battery manager • v${serverData.version || '2.0.2'}`;
     $('cfgEnabled').checked = Number(draftConfig.ENABLED) === 1;
 
     const pHotspot = $('pillHotspot');
@@ -757,26 +804,33 @@
       $('labelPollVal').textContent = `${pollSec}s`;
     }
 
-    // Interface selector
+    // Applying background indicator
+    setApplyingUI(Boolean(serverData.applying) || isMutating);
+
+    // Interface selector (chỉ dựng lại khi danh sách thay đổi và không đang mở dropdown)
     const sel = $('cfgIface');
     const prevVal = draftConfig.HOTSPOT_IFACE || 'auto';
     const candidates = Array.from(new Set([...(serverData.candidate_ifaces || []), ...(serverData.active_iface ? [serverData.active_iface] : [])]));
-    sel.innerHTML = '<option value="auto">Tự động phát hiện (Khuyên dùng)</option>';
-    candidates.forEach((iface) => {
-      const opt = document.createElement('option');
-      opt.value = iface;
-      opt.textContent = iface === serverData.active_iface ? `${iface} (Đang phát)` : iface;
-      sel.appendChild(opt);
-    });
-    if (prevVal !== 'auto' && !candidates.includes(prevVal)) {
-      const opt = document.createElement('option');
-      opt.value = prevVal;
-      opt.textContent = prevVal;
-      sel.appendChild(opt);
+    const ifacesSig = `${candidates.join(',')}|${serverData.active_iface || ''}|${prevVal}`;
+    if (ifacesSig !== renderCache.ifaces && document.activeElement !== sel) {
+      renderCache.ifaces = ifacesSig;
+      sel.innerHTML = '<option value="auto">Tự động phát hiện (Khuyên dùng)</option>';
+      candidates.forEach((iface) => {
+        const opt = document.createElement('option');
+        opt.value = iface;
+        opt.textContent = iface === serverData.active_iface ? `${iface} (Đang phát)` : iface;
+        sel.appendChild(opt);
+      });
+      if (prevVal !== 'auto' && !candidates.includes(prevVal)) {
+        const opt = document.createElement('option');
+        opt.value = prevVal;
+        opt.textContent = prevVal;
+        sel.appendChild(opt);
+      }
+      sel.value = prevVal;
     }
-    sel.value = prevVal;
 
-    // Capabilities pills
+    // Capabilities pills (chỉ dựng lại khi thay đổi)
     const caps = serverData.capabilities || {};
     const capItems = [
       ['tc', 'Traffic Control (tc)'],
@@ -790,14 +844,20 @@
       ['ip6tables', 'IPv6 (ip6tables)'],
       ['mac', 'Chặn MAC (xt_mac)'],
     ];
-    const capWrap = $('capPills');
-    capWrap.innerHTML = '';
-    capItems.forEach(([k, label]) => {
-      const span = document.createElement('span');
-      span.className = `pill ${caps[k] ? 'ok' : 'warn'}`;
-      span.textContent = `${caps[k] ? '✓' : '✕'} ${label}`;
-      capWrap.appendChild(span);
-    });
+    const capsSig = capItems.map(([k]) => (caps[k] ? '1' : '0')).join('');
+    if (capsSig !== renderCache.caps) {
+      renderCache.caps = capsSig;
+      const capWrap = $('capPills');
+      const frag = document.createDocumentFragment();
+      capItems.forEach(([k, label]) => {
+        const span = document.createElement('span');
+        span.className = `pill ${caps[k] ? 'ok' : 'warn'}`;
+        span.textContent = `${caps[k] ? '✓' : '✕'} ${label}`;
+        frag.appendChild(span);
+      });
+      capWrap.innerHTML = '';
+      capWrap.appendChild(frag);
+    }
 
     // AdBlock & Advanced toggles
     $('cfgAdblockLocal').checked = Number(draftConfig.ADBLOCK_LOCAL_ENABLED) === 1;
@@ -813,7 +873,7 @@
       if (customOpt) upSel.insertBefore(opt, customOpt);
       else upSel.appendChild(opt);
     }
-    if (upSel.value !== '__custom__' || document.activeElement !== $('inputCustomDns')) {
+    if (document.activeElement !== upSel && (upSel.value !== '__custom__' || document.activeElement !== $('inputCustomDns'))) {
       upSel.value = upVal;
     }
 
@@ -828,7 +888,7 @@
     renderAppCards();
     renderAdblockCustomDomains();
     renderCustomDomains();
-    renderClients();
+    renderClients(false);
   }
 
   function parseClientLimitsList(str) {
@@ -845,16 +905,33 @@
     return { text: st || 'Đang chờ', cls: 'stale' };
   }
 
-  function renderClients() {
+  function renderClients(forceRedraw) {
     const wrap = $('clientList');
     const clients = (serverData && serverData.clients) || [];
     const aliasesMap = (serverData && serverData.aliases) || {};
 
     // Tránh vẽ lại DOM khi người dùng đang kéo thanh trượt hoặc đang nhập tên gợi nhớ
     const activeEl = document.activeElement;
-    if (activeEl && wrap.contains(activeEl) && (activeEl.tagName === 'INPUT')) {
+    if (!forceRedraw && activeEl && wrap.contains(activeEl) && (activeEl.tagName === 'INPUT')) {
       return;
     }
+
+    const clientsSig = JSON.stringify({
+      hs: Boolean(serverData && serverData.hotspot_active),
+      edit: editingAliasMac || '',
+      spOn: draftConfig ? Number(draftConfig.SPEED_LIMIT_ENABLED) : 0,
+      dDl: draftConfig ? Number(draftConfig.DOWNLOAD_KBPS) : 0,
+      dUl: draftConfig ? Number(draftConfig.UPLOAD_KBPS) : 0,
+      blk: draftConfig ? draftConfig.BLOCKED_MACS || '' : '',
+      vip: draftConfig ? draftConfig.WHITELIST_MACS || '' : '',
+      lim: draftConfig ? draftConfig.CLIENT_LIMITS || '' : '',
+      al: aliasesMap,
+      cl: clients,
+    });
+    if (!forceRedraw && clientsSig === renderCache.clients) {
+      return;
+    }
+    renderCache.clients = clientsSig;
 
     wrap.innerHTML = '';
 
@@ -988,7 +1065,7 @@
         const editBtn = div.querySelector('[data-alias-edit]');
         editBtn.addEventListener('click', () => {
           editingAliasMac = isEditingAlias ? null : c.mac;
-          renderClients();
+          renderClients(true);
           if (editingAliasMac === c.mac) {
             const inp = wrap.querySelector('[data-alias-input]');
             if (inp) inp.focus();
@@ -1017,7 +1094,7 @@
               saveAlias();
             } else if (e.key === 'Escape') {
               editingAliasMac = null;
-              renderClients();
+              renderClients(true);
             }
           });
           const clearAliasBtn = div.querySelector('[data-alias-clear]');
@@ -1031,7 +1108,7 @@
           }
           div.querySelector('[data-alias-cancel]').addEventListener('click', () => {
             editingAliasMac = null;
-            renderClients();
+            renderClients(true);
           });
         }
 
@@ -1074,7 +1151,7 @@
                 await fetchStatus(true);
               }
             } else {
-              renderClients();
+              renderClients(true);
             }
           }
         });
@@ -1233,26 +1310,68 @@
     }[ch]));
   }
 
-  async function fetchStatus(forceResetDraft) {
-    const res = await window.KsuBridge.exec(`${CLI} status`);
-    if (res.errno !== 0 || !res.stdout) {
-      showToast('Không đọc được trạng thái module');
-      return;
+  function isUserInteracting() {
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+  }
+
+  function schedulePoll(overrideMs) {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
     }
+    if (document.hidden) return;
+    let delay = overrideMs;
+    if (typeof delay !== 'number') {
+      if (serverData && serverData.applying) {
+        delay = 1200;
+      } else if (activeTab === 'dashboard' || activeTab === 'devices' || activeTab === 'battery') {
+        delay = 5000;
+      } else {
+        delay = 12000;
+      }
+    }
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      if (document.hidden) return;
+      if (isMutating || isUserInteracting()) {
+        schedulePoll(2000);
+        return;
+      }
+      await fetchStatus(false, true);
+      schedulePoll();
+    }, delay);
+  }
+
+  async function fetchStatus(forceResetDraft, silent) {
+    if (isFetchingStatus) return;
+    isFetchingStatus = true;
     try {
+      const res = await window.KsuBridge.exec(`${CLI} status`);
+      if (res.errno !== 0 || !res.stdout) {
+        if (!silent) showToast('Không đọc được trạng thái module');
+        return;
+      }
       serverData = JSON.parse(res.stdout.trim());
       if (!draftConfig || forceResetDraft || !dirty) {
         draftConfig = { ...serverData.config };
         if (forceResetDraft) setDirty(false);
       }
       renderDashboardAndSettings();
+      if (serverData && serverData.applying) {
+        schedulePoll(1200);
+      }
     } catch (e) {
-      showToast('Lỗi phân tích dữ liệu trạng thái');
+      if (!silent) showToast('Lỗi phân tích dữ liệu trạng thái');
+    } finally {
+      isFetchingStatus = false;
     }
   }
 
   async function saveConfigNow() {
-    if (!draftConfig) return;
+    if (!draftConfig || isMutating) return;
     // Validate nhiệt độ tối đa chặt chẽ 35 – 45°C trước khi lưu
     const rawT = Number(draftConfig.BAT_MAX_TEMP_C);
     if (!Number.isFinite(rawT) || rawT < 35 || rawT > 45) {
@@ -1263,24 +1382,37 @@
 
     const lines = Object.entries(draftConfig).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
     const b64 = utf8ToBase64(lines);
+    isMutating = true;
+    setApplyingUI(true);
     $('btnSave').disabled = true;
-    $('btnSave').textContent = 'Đang áp dụng...';
+    $('btnSave').textContent = 'Đang lưu...';
     const res = await window.KsuBridge.exec(`${CLI} save-config ${b64}`);
+    isMutating = false;
     $('btnSave').disabled = false;
     $('btnSave').textContent = 'Lưu & Áp dụng';
     if (res.errno === 0) {
+      if (serverData) {
+        serverData.config = { ...draftConfig };
+        serverData.applying = true;
+      }
       setDirty(false);
-      window.KsuBridge.toast('Đã lưu và áp dụng cấu hình H&B!');
-      await fetchStatus(true);
+      renderDashboardAndSettings();
+      window.KsuBridge.toast('Đã lưu — đang áp dụng siêu tốc ở nền!');
+      schedulePoll(500);
     } else {
+      setApplyingUI(false);
       showToast(`Lỗi lưu cấu hình: ${res.stderr || 'Unknown'}`);
     }
   }
 
   async function fetchLogs() {
     const res = await window.KsuBridge.exec(`${CLI} logs`);
-    $('logBox').textContent = (res.stdout || 'Chưa có nhật ký.').trim();
-    $('logBox').scrollTop = $('logBox').scrollHeight;
+    const nextText = (res.stdout || 'Chưa có nhật ký.').trim();
+    const box = $('logBox');
+    if (box && box.textContent !== nextText) {
+      box.textContent = nextText;
+      box.scrollTop = box.scrollHeight;
+    }
   }
 
   function bindEvents() {
@@ -1879,7 +2011,7 @@
 
     if ($('btnResetConfig')) {
       $('btnResetConfig').addEventListener('click', async () => {
-        if (!window.confirm('Đặt lại toàn bộ cấu hình H&B về mặc định v2.0.1? (Tên gợi nhớ thiết bị vẫn được giữ lại)')) {
+        if (!window.confirm('Đặt lại toàn bộ cấu hình H&B về mặc định v2.0.2? (Tên gợi nhớ thiết bị vẫn được giữ lại)')) {
           return;
         }
         await window.KsuBridge.exec(`${CLI} reset-config`);
@@ -1912,12 +2044,20 @@
     initTheme();
     initTabs();
     bindEvents();
-    await fetchStatus(true);
-    await fetchLogs();
+    await fetchStatus(true, false);
 
-    setInterval(() => {
-      if (!document.hidden) fetchStatus(false);
-    }, 4000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (pollTimer) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      } else {
+        fetchStatus(false, true).then(() => schedulePoll());
+      }
+    });
+
+    schedulePoll();
   }
 
   document.addEventListener('DOMContentLoaded', bootstrap);

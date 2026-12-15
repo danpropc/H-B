@@ -1,4 +1,4 @@
-# H&B — Hotspot and Battery manager (v2.0.1)
+# H&B — Hotspot and Battery manager (v2.0.2)
 
 > Module **KernelSU / APatch / Magisk + WebUI 100% offline**, thiết kế tối ưu cho **OPPO Find X6 Pro (Snapdragon 8 Gen 2 • ColorOS 15.0.0.861 / Android 15)** và các máy Android đã root có pin chai (~78%).
 >
@@ -7,7 +7,7 @@
 
 ---
 
-## Điểm nổi bật của H&B v2.0.1
+## Điểm nổi bật của H&B v2.0.2
 
 ### 1. Tuỳ chỉnh giới hạn nhiệt độ tối đa (35°C – 45°C, bước 0.5°C)
 - Ô nhập số trực tiếp (`35` – `45°C`, bước `0.5°C`) đồng bộ hai chiều với thanh trượt và kiểm tra chặt chẽ giá trị ngoài khoảng.
@@ -43,7 +43,7 @@
 
 ## Cài đặt & Sử dụng
 
-1. Tải file `HnB-KSU-v2.0.1.zip` từ mục [Releases](https://github.com/danpropc/H-B/releases).
+1. Tải file `HnB-KSU-v2.0.2.zip` từ mục [Releases](https://github.com/danpropc/H-B/releases).
 2. Mở **KernelSU Manager → Modules → Install from storage** → chọn file ZIP → khởi động lại máy.
 3. Mở **KernelSU → Modules → Hotspot and Battery manager → Open WebUI** (điều khiển 100% qua giao diện, không cần Terminal).
 
@@ -57,4 +57,4 @@
 sh test.sh
 ```
 
-File ZIP flashable được tạo tại `dist/HnB-KSU-v2.0.1.zip`.
+File ZIP flashable được tạo tại `dist/HnB-KSU-v2.0.2.zip`.
