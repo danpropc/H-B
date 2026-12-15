@@ -18,6 +18,7 @@ if [ "$ENABLED" = "1" ]; then
 else
     ENABLED="1"
     save_config_kv "ENABLED" "1"
+    start_daemon_detached >/dev/null 2>&1 || true
     sh "$MODDIR/bin/engine.sh" apply >/dev/null 2>&1
     IFACE="$(detect_hotspot_iface 2>/dev/null || true)"
     echo "H&B (Hotspot and Battery manager): ĐÃ BẬT"

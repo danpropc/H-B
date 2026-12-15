@@ -1,6 +1,6 @@
 id=hotspot_guard
 name=Hotspot and Battery manager
-version=v2.0.3
-versionCode=203
+version=v2.0.4
+versionCode=204
 author=H&B
-description=[READY ⏳] H&B v2.0.3: Tối ưu pin 24/7 (35–45°C, giữ 120Hz/LTPO ColorOS 15), Chặn QC 24/7, WebUI siêu mượt không đơ & Daemon chạy nền bền bỉ (sửa lỗi tự dừng khi lưu cấu hình).
+description=[READY ⏳] H&B v2.0.4: Tối ưu pin 24/7 (35–45°C, giữ 120Hz/LTPO ColorOS 15), Chặn QC 24/7, WebUI mượt không đơ & Daemon tự khởi động chắc chắn khi boot (service.sh + boot-completed.sh).

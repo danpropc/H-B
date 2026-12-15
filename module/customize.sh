@@ -1,10 +1,10 @@
 #!/system/bin/sh
-# H&B (Hotspot and Battery manager) v2.0.3 - KernelSU / APatch / Magisk Installer Script
+# H&B (Hotspot and Battery manager) v2.0.4 - KernelSU / APatch / Magisk Installer Script
 
 SKIPUNZIP=0
 
 ui_print "================================================"
-ui_print "  H&B — Hotspot and Battery manager v2.0.3      "
+ui_print "  H&B — Hotspot and Battery manager v2.0.4      "
 ui_print "  ColorOS 15 Safe • 120Hz Preserved • 24/7 Ads  "
 ui_print "================================================"
 
@@ -24,6 +24,7 @@ set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
 set_perm "$MODPATH/bin/default.conf" 0 0 0644
 set_perm "$MODPATH/bin/adblock_base.conf" 0 0 0644
 set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/boot-completed.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 if [ -d "$MODPATH/system/bin" ]; then

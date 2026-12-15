@@ -285,11 +285,8 @@ cmd_status() {
     daemon_running="false"
     daemon_mode="event_driven"
     [ -r "$DATA_DIR/daemon_mode" ] && read -r daemon_mode < "$DATA_DIR/daemon_mode" 2>/dev/null || true
-    if [ -f "$PID_FILE" ]; then
-        read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
-        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
-            daemon_running="true"
-        fi
+    if is_daemon_running; then
+        daemon_running="true"
     fi
 
     applying_now="false"
@@ -412,18 +409,12 @@ cmd_status() {
 ensure_daemon_running() {
     [ "${HSG_DRY_RUN:-0}" = "1" ] && return 0
     touch_reload_signal
-    if [ -f "$PID_FILE" ]; then
+    if is_daemon_running; then
         read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
-        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
-            kill -USR1 "$dpid" 2>/dev/null || true
-            return 0
-        fi
+        [ -n "$dpid" ] && kill -USR1 "$dpid" 2>/dev/null || true
+        return 0
     fi
-    if command -v setsid >/dev/null 2>&1; then
-        setsid sh "$MODDIR/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
-    else
-        nohup sh "$MODDIR/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
-    fi
+    start_daemon_detached || true
 }
 
 # Bộ điều phối áp dụng quy tắc nền không chặn WebUI (gom thay đổi liên tiếp, không đẻ tiến trình rác)
@@ -775,22 +766,20 @@ cmd_clear_logs() {
 cmd_restart_daemon() {
     if [ -f "$PID_FILE" ]; then
         read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
-        [ -n "$dpid" ] && kill "$dpid" 2>/dev/null
+        if [ -n "$dpid" ] && is_daemon_pid_alive "$dpid"; then
+            kill "$dpid" 2>/dev/null || true
+            sleep 0.25 2>/dev/null || true
+        fi
         rm -f "$PID_FILE"
     fi
-    if command -v setsid >/dev/null 2>&1; then
-        setsid sh "$MODDIR/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
-    else
-        nohup sh "$MODDIR/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
-    fi
-    sleep 0.25 2>/dev/null || true
+    start_daemon_detached || true
     echo '{"ok":true}'
 }
 
 cmd_stop_daemon() {
     if [ -f "$PID_FILE" ]; then
         read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
-        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+        if [ -n "$dpid" ] && is_daemon_pid_alive "$dpid"; then
             kill "$dpid" 2>/dev/null || true
             sleep 0.2 2>/dev/null || true
         fi
@@ -912,9 +901,9 @@ cmd_inspect() {
             d_st="Đã dừng"
             d_mode="unknown"
             [ -r "$DATA_DIR/daemon_mode" ] && read -r d_mode < "$DATA_DIR/daemon_mode" 2>/dev/null || true
-            if [ -f "$PID_FILE" ]; then
+            if is_daemon_running; then
                 read -r dpid < "$PID_FILE" 2>/dev/null || dpid=""
-                [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null && d_st="Đang chạy (PID=$dpid, mode=$d_mode)"
+                d_st="Đang chạy (PID=$dpid, mode=$d_mode)"
             fi
             echo "Daemon       : $d_st"
             if is_dnsmasq_running; then

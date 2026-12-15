@@ -9,14 +9,27 @@
 # - Khi TẮT màn hình + KHÔNG cắm sạc (+ pin mát): TẠM DỪNG HOÀN TOÀN việc đọc cảm biến nhiệt độ
 # - Giám sát dnsmasq :5354 (fail-open tự gỡ redirect nếu dnsmasq gặp sự cố)
 
-MODDIR="${0%/*}/.."
+case "$0" in
+    */*) _D_DIR="${0%/*}" ;;
+    *) _D_DIR="." ;;
+esac
+MODDIR="$(CDPATH= cd -- "$_D_DIR/.." 2>/dev/null && pwd)"
+[ -d "$MODDIR/bin" ] || MODDIR="/data/adb/modules/hotspot_guard"
+
+if [ "${ASH_STANDALONE:-0}" = "1" ] && [ -x /system/bin/sh ] && [ "${HSG_REEXEC_SYSSH:-0}" != "1" ]; then
+    unset ASH_STANDALONE
+    export HSG_REEXEC_SYSSH=1
+    exec /system/bin/sh "$MODDIR/bin/daemon.sh" "$@"
+fi
+unset ASH_STANDALONE
+
 . "$MODDIR/bin/common.sh"
 
 ensure_data_dir
 
 if [ -f "$PID_FILE" ]; then
     read -r old_pid < "$PID_FILE" 2>/dev/null || old_pid=""
-    if [ -n "$old_pid" ] && [ "$old_pid" != "$$" ] && kill -0 "$old_pid" 2>/dev/null; then
+    if [ -n "$old_pid" ] && [ "$old_pid" != "$$" ] && is_daemon_pid_alive "$old_pid"; then
         exit 0
     fi
 fi
@@ -53,10 +66,26 @@ uptime_sec() {
 }
 
 STOP_DAEMON=0
+kill_children_of() {
+    _kp="$1"
+    [ -n "$_kp" ] || return 0
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -P "$_kp" 2>/dev/null || true
+    else
+        for _ps in /proc/[0-9]*/stat; do
+            [ -r "$_ps" ] || continue
+            read -r _cpid _ _ _cppid _ < "$_ps" 2>/dev/null || continue
+            if [ "$_cppid" = "$_kp" ]; then
+                kill "$_cpid" 2>/dev/null || true
+            fi
+        done
+    fi
+    kill "$_kp" 2>/dev/null || true
+}
 cleanup() {
-    [ -n "$IPMON_PID" ] && kill "$IPMON_PID" 2>/dev/null || true
-    [ -n "$INOTIFY_PID" ] && kill "$INOTIFY_PID" 2>/dev/null || true
-    [ -n "$TICK_PID" ] && kill "$TICK_PID" 2>/dev/null || true
+    kill_children_of "$IPMON_PID"
+    kill_children_of "$INOTIFY_PID"
+    kill_children_of "$TICK_PID"
     exec 3>&- 2>/dev/null || true
     wait 2>/dev/null || true
     rm -f "$EVENT_FIFO" "$TICK_FILE" "$PID_FILE" "$CFG_STAMP" 2>/dev/null
@@ -360,14 +389,19 @@ if mkfifo "$EVENT_FIFO" 2>/dev/null; then
         fi
     fi
 
-    # Producer 3: Bộ hẹn giờ thích ứng (đọc chu kỳ bằng builtin read, không poll sleep 1/2)
+    # Producer 3: Bộ hẹn giờ thích ứng (đọc chu kỳ bằng builtin read, dừng ngay khi nhận SIGTERM)
     (
+        _spid=""
+        trap '[ -n "$_spid" ] && kill "$_spid" 2>/dev/null; exit 0' TERM INT
         while true; do
             sec=10
             [ -r "$TICK_FILE" ] && read -r sec < "$TICK_FILE" 2>/dev/null || sec=10
             case "$sec" in ''|*[!0-9]*) sec=10 ;; esac
             [ "$sec" -lt 5 ] && sec=5
-            sleep "$sec"
+            sleep "$sec" &
+            _spid="$!"
+            wait "$_spid" 2>/dev/null || break
+            _spid=""
             printf 'TICK\n'
         done
     ) >&3 2>/dev/null &

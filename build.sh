@@ -13,7 +13,7 @@ mkdir -p "$DIST_DIR"
 rm -f "$OUT_ZIP"
 
 # Đảm bảo quyền thực thi chuẩn cho các script trong module
-chmod 0755 "$MOD_DIR/customize.sh" "$MOD_DIR/service.sh" "$MOD_DIR/action.sh" "$MOD_DIR/uninstall.sh"
+chmod 0755 "$MOD_DIR/customize.sh" "$MOD_DIR/service.sh" "$MOD_DIR/boot-completed.sh" "$MOD_DIR/action.sh" "$MOD_DIR/uninstall.sh"
 chmod 0755 "$MOD_DIR/bin/"*.sh
 chmod 0755 "$MOD_DIR/system/bin/hguard"
 chmod 0644 "$MOD_DIR/module.prop" "$MOD_DIR/bin/default.conf" "$MOD_DIR/bin/adblock_base.conf" "$MOD_DIR/webroot/"*
@@ -25,6 +25,7 @@ chmod 0644 "$MOD_DIR/module.prop" "$MOD_DIR/bin/default.conf" "$MOD_DIR/bin/adbl
     module.prop \
     customize.sh \
     service.sh \
+    boot-completed.sh \
     action.sh \
     uninstall.sh \
     bin \

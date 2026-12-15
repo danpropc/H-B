@@ -26,7 +26,7 @@ DNSMASQ_PORT="5354"
 HOSTS_FILE="${HSG_HOSTS_FILE:-/system/etc/hosts}"
 ADBLOCK_BASE_FILE="${MODDIR:-/data/adb/modules/hotspot_guard}/bin/adblock_base.conf"
 LOCK_DIR="$DATA_DIR/.lock"
-HSG_VERSION="2.0.3"
+HSG_VERSION="2.0.4"
 
 export PATH="/data/adb/ksu/bin:/data/adb/ap/bin:/system/bin:/system/xbin:/vendor/bin:$PATH"
 
@@ -802,7 +802,176 @@ find_inotifyd_cmd() {
 is_dnsmasq_running() {
     [ -f "$DNSMASQ_PID_FILE" ] || return 1
     read -r dpid < "$DNSMASQ_PID_FILE" 2>/dev/null || return 1
-    [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null
+    case "$dpid" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$dpid" 2>/dev/null || return 1
+    if [ -r "/proc/$dpid/cmdline" ]; then
+        _dcmd="$(tr '\0' ' ' < "/proc/$dpid/cmdline" 2>/dev/null || true)"
+        case "$_dcmd" in
+            *dnsmasq*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+is_daemon_pid_alive() {
+    _dp="$1"
+    case "$_dp" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$_dp" 2>/dev/null || return 1
+    if [ -r "/proc/$_dp/cmdline" ]; then
+        _cmd="$(tr '\0' ' ' < "/proc/$_dp/cmdline" 2>/dev/null || true)"
+        case "$_cmd" in
+            *daemon.sh*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+is_daemon_running() {
+    [ -f "$PID_FILE" ] || return 1
+    read -r _dr_pid < "$PID_FILE" 2>/dev/null || return 1
+    is_daemon_pid_alive "$_dr_pid"
+}
+
+resolve_system_sh() {
+    if [ -x /system/bin/sh ]; then
+        printf '/system/bin/sh'
+    else
+        command -v sh 2>/dev/null || printf 'sh'
+    fi
+}
+
+start_daemon_detached() {
+    [ "${HSG_DRY_RUN:-0}" = "1" ] && return 0
+    ensure_data_dir
+    _sd_mod="${MODDIR:-/data/adb/modules/hotspot_guard}"
+    [ -f "$_sd_mod/bin/daemon.sh" ] || return 1
+
+    # Chống tranh chấp khi service.sh và boot-completed.sh cùng khởi chạy
+    _sd_lock="$DATA_DIR/.daemon_start.lock"
+    _sd_tries=0
+    while ! mkdir "$_sd_lock" 2>/dev/null; do
+        _sd_tries=$((_sd_tries + 1))
+        if [ "$_sd_tries" -gt 15 ]; then
+            rm -rf "$_sd_lock" 2>/dev/null
+            mkdir "$_sd_lock" 2>/dev/null || break
+            break
+        fi
+        sleep 0.2 2>/dev/null || sleep 1
+    done
+
+    if is_daemon_running; then
+        rmdir "$_sd_lock" 2>/dev/null || rm -rf "$_sd_lock" 2>/dev/null
+        return 0
+    fi
+
+    # Chỉ xóa PID cũ sau khi chắc chắn không phải daemon.sh thật (tránh giết nhầm PID tái sử dụng sau reboot)
+    rm -f "$PID_FILE" 2>/dev/null
+
+    _sd_sh="$(resolve_system_sh)"
+    _sd_setsid=""
+    if [ -x /system/bin/setsid ]; then
+        _sd_setsid="/system/bin/setsid"
+    elif command -v setsid >/dev/null 2>&1; then
+        _sd_setsid="$(command -v setsid)"
+    fi
+
+    # Gỡ ASH_STANDALONE để daemon luôn chạy bằng /system/bin/sh + /system/bin/ip thật (không bị BusyBox standalone nuốt lệnh)
+    (
+        unset ASH_STANDALONE
+        if [ -n "$_sd_setsid" ]; then
+            "$_sd_setsid" "$_sd_sh" "$_sd_mod/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
+        else
+            nohup "$_sd_sh" "$_sd_mod/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
+        fi
+    )
+
+    _sd_chk=0
+    while [ "$_sd_chk" -lt 8 ]; do
+        sleep 0.2 2>/dev/null || sleep 1
+        if is_daemon_running; then
+            rmdir "$_sd_lock" 2>/dev/null || rm -rf "$_sd_lock" 2>/dev/null
+            return 0
+        fi
+        _sd_chk=$((_sd_chk + 1))
+    done
+
+    # Dự phòng nếu setsid trên một số ROM/KernelSU không khởi tiến trình ổn định
+    (
+        unset ASH_STANDALONE
+        if command -v nohup >/dev/null 2>&1; then
+            nohup "$_sd_sh" "$_sd_mod/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
+        else
+            "$_sd_sh" "$_sd_mod/bin/daemon.sh" </dev/null >/dev/null 2>&1 &
+        fi
+    )
+
+    _sd_chk=0
+    while [ "$_sd_chk" -lt 8 ]; do
+        sleep 0.2 2>/dev/null || sleep 1
+        if is_daemon_running; then
+            rmdir "$_sd_lock" 2>/dev/null || rm -rf "$_sd_lock" 2>/dev/null
+            return 0
+        fi
+        _sd_chk=$((_sd_chk + 1))
+    done
+
+    rmdir "$_sd_lock" 2>/dev/null || rm -rf "$_sd_lock" 2>/dev/null
+    return 1
+}
+
+# Quy trình khởi động dùng chung cho cả service.sh (late_start) và boot-completed.sh (KernelSU/APatch)
+boot_start_services() {
+    _bs_stage="${1:-boot}"
+    _bs_mod="${MODDIR:-/data/adb/modules/hotspot_guard}"
+    _bs_sh="$(resolve_system_sh)"
+    ensure_data_dir
+
+    _bs_bid="noboot"
+    [ -r /proc/sys/kernel/random/boot_id ] && read -r _bs_bid < /proc/sys/kernel/random/boot_id 2>/dev/null || true
+    _bs_done_file="$DATA_DIR/.boot_init_id"
+    _bs_prev_bid=""
+    [ -r "$_bs_done_file" ] && read -r _bs_prev_bid < "$_bs_done_file" 2>/dev/null || true
+
+    # 1. Khởi chạy Daemon TRƯỚC TIÊN (không bị chặn bởi settings/dumpsys khi máy vừa lên nguồn)
+    if ! is_daemon_running; then
+        if start_daemon_detached; then
+            read -r _bs_dpid < "$PID_FILE" 2>/dev/null || _bs_dpid="?"
+            log_msg "[$_bs_stage] Đã tự khởi động H&B Daemon thành công (PID $_bs_dpid)."
+        else
+            log_msg "[$_bs_stage] CẢNH BÁO: Không thể tự khởi động H&B Daemon."
+        fi
+    fi
+
+    # 2. Chạy khởi tạo Pin + AdBlock 24/7 ở nền (chỉ 1 lần cho mỗi boot_id)
+    if [ "$_bs_prev_bid" != "$_bs_bid" ]; then
+        _bs_ilock="$DATA_DIR/.boot_init.lock"
+        if mkdir "$_bs_ilock" 2>/dev/null; then
+            _bs_prev_bid=""
+            [ -r "$_bs_done_file" ] && read -r _bs_prev_bid < "$_bs_done_file" 2>/dev/null || true
+            if [ "$_bs_prev_bid" != "$_bs_bid" ]; then
+                printf '%s\n' "$_bs_bid" > "$_bs_done_file" 2>/dev/null
+                rm -f "$APPLYING_FLAG" "$APPLY_PENDING_FLAG" "$DATA_DIR/.bat_applied_state" 2>/dev/null
+
+                if [ -f "$_bs_mod/bin/battery.sh" ]; then
+                    (
+                        unset ASH_STANDALONE
+                        "$_bs_sh" "$_bs_mod/bin/battery.sh" migrate </dev/null >/dev/null 2>&1 || true
+                        "$_bs_sh" "$_bs_mod/bin/battery.sh" apply </dev/null >/dev/null 2>&1 || true
+                    ) </dev/null >/dev/null 2>&1 &
+                fi
+
+                if [ -f "$_bs_mod/bin/engine.sh" ]; then
+                    (
+                        unset ASH_STANDALONE
+                        "$_bs_sh" "$_bs_mod/bin/engine.sh" sync-adblock </dev/null >/dev/null 2>&1 || true
+                    ) </dev/null >/dev/null 2>&1 &
+                fi
+            fi
+            rmdir "$_bs_ilock" 2>/dev/null || rm -rf "$_bs_ilock" 2>/dev/null
+        fi
+    fi
 }
 
 # Đếm số tên miền trong danh sách chặn quảng cáo tích hợp sẵn

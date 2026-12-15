@@ -248,7 +248,7 @@ STRICT_OUT="$(HSG_DRY_RUN=1 HSG_MOCK_PRIVATE_DNS=hostname HSG_DATA_DIR="$HSG_DAT
 ! printf '%s\n' "$STRICT_OUT" | grep -q -- "-t nat -A HSG_LOCAL_DNS" || fail "Strict Private DNS mode must skip local NAT OUTPUT redirect!"
 pass "24/7 Local AdBlock, Private DNS guard, Fast-Path & instant tc class change verified"
 
-echo "=== 6. CLI JSON API v2.0.3 tests (aliases, adblock-domain, async apply & status) ==="
+echo "=== 6. CLI JSON API v2.0.4 tests (aliases, adblock-domain, async apply & status) ==="
 B64_ALIAS="$(printf 'Laptop làm việc' | base64 | tr -d '\n')"
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" alias set dc:a6:32:44:55:66 "$B64_ALIAS" >/dev/null
 HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" sh "$MOD_DIR/bin/cli.sh" adblock-domain add promo.badsite.com >/dev/null
@@ -268,7 +268,7 @@ STATUS_JSON="$(HSG_MOCK_PRIVATE_DNS=opportunistic HSG_FORCE_IFACE=ap0 HSG_MOCK_C
 printf '%s' "$STATUS_JSON" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
-assert d['version'] == '2.0.3', d['version']
+assert d['version'] == '2.0.4', d['version']
 assert d['brand'] == 'H&B', d['brand']
 assert 'applying' in d and isinstance(d['applying'], bool), d
 assert d['base_adblock_count'] >= 120
@@ -288,7 +288,7 @@ assert d['battery']['capacity'] == 82
 assert d['battery']['temp_c'] == 32.5
 assert d['battery']['current_ma'] == -240
 assert d['battery']['voltage_mv'] == 3950
-" || fail "Invalid v2.0.3 status JSON: $STATUS_JSON"
+" || fail "Invalid v2.0.4 status JSON: $STATUS_JSON"
 
 # Test new no-terminal CLI endpoints (dns-test, inspect, sync-adblock, set-private-dns, refresh-caps, thermal-step, migrate-legacy)
 DNS_TEST_JSON="$(HSG_DRY_RUN=1 HSG_DATA_DIR="$HSG_DATA_DIR" HSG_HOSTS_FILE="$HSG_HOSTS_FILE" sh "$MOD_DIR/bin/cli.sh" dns-test doubleclick.net)"
@@ -360,19 +360,38 @@ wait "$SIG_PID" 2>/dev/null || true
 SIG_CNT="$(cat "$SIG_OUT" 2>/dev/null || echo 0)"
 [ "$SIG_CNT" = "2" ] || fail "Expected 2 RELOAD events processed across SIGUSR1, got: $SIG_CNT"
 
-pass "cli.sh v2.0.3 JSON API, async worker, 0-fork battery telemetry, CAP_IP_MONITOR & daemon SIGUSR1 survival verified"
+# Regression test 2: stale recycled PID in daemon.pid must NEVER block boot auto-start, and boot_start_services must launch daemon cleanly even with ASH_STANDALONE=1
+printf '%s\n' "$$" > "$HSG_DATA_DIR/daemon.pid"
+if is_daemon_pid_alive "$$"; then
+    fail "is_daemon_pid_alive falsely matched non-daemon PID $$!"
+fi
+if is_daemon_running; then
+    fail "is_daemon_running falsely matched stale recycled PID $$!"
+fi
+HSG_DRY_RUN=0 HSG_SKIP_PROP_UPDATE=1 HSG_DATA_DIR="$HSG_DATA_DIR" ASH_STANDALONE=1 MODDIR="$MOD_DIR" start_daemon_detached || fail "start_daemon_detached failed to launch daemon.sh!"
+is_daemon_running || fail "Daemon not alive after start_daemon_detached!"
+TEST_DPID="$(cat "$HSG_DATA_DIR/daemon.pid" 2>/dev/null || true)"
+[ -n "$TEST_DPID" ] && [ "$TEST_DPID" != "$$" ] || fail "Invalid started daemon PID: $TEST_DPID"
+kill -TERM "$TEST_DPID" 2>/dev/null || true
+sleep 0.3
+if is_daemon_pid_alive "$TEST_DPID"; then
+    kill -9 "$TEST_DPID" 2>/dev/null || true
+    fail "Started daemon did not exit cleanly on SIGTERM!"
+fi
 
-echo "=== 7. Build & verify flashable KernelSU H&B v2.0.3 ZIP ==="
+pass "cli.sh v2.0.4 JSON API, async worker, 0-fork battery telemetry, CAP_IP_MONITOR, SIGUSR1 survival & boot auto-start verified"
+
+echo "=== 7. Build & verify flashable KernelSU H&B v2.0.4 ZIP ==="
 sh "$ROOT_DIR/build.sh"
-ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.3.zip"
+ZIP_FILE="$ROOT_DIR/dist/HnB-KSU-v2.0.4.zip"
 [ -f "$ZIP_FILE" ] || fail "ZIP file not generated: $ZIP_FILE"
 unzip -t "$ZIP_FILE" >/dev/null || fail "ZIP integrity check failed"
 ZIP_LIST="$(unzip -Z1 "$ZIP_FILE")"
-for req in module.prop customize.sh service.sh action.sh uninstall.sh system/bin/hguard bin/common.sh bin/engine.sh bin/battery.sh bin/daemon.sh bin/cli.sh bin/default.conf bin/adblock_base.conf webroot/index.html webroot/style.css webroot/app.js webroot/ksu.js; do
+for req in module.prop customize.sh service.sh boot-completed.sh action.sh uninstall.sh system/bin/hguard bin/common.sh bin/engine.sh bin/battery.sh bin/daemon.sh bin/cli.sh bin/default.conf bin/adblock_base.conf webroot/index.html webroot/style.css webroot/app.js webroot/ksu.js; do
     printf '%s\n' "$ZIP_LIST" | grep -qx "$req" || fail "Missing required entry in ZIP: $req"
 done
 ! grep -rn "$(printf '\r')" "$MOD_DIR" || fail "Found CRLF line endings in module files"
-pass "Flashable KernelSU H&B v2.0.3 ZIP archive structure, integrity & LF line endings verified!"
+pass "Flashable KernelSU H&B v2.0.4 ZIP archive structure, integrity & LF line endings verified!"
 
 echo ""
-echo "ALL H&B v2.0.3 TESTS PASSED SUCCESSFULLY!"
+echo "ALL H&B v2.0.4 TESTS PASSED SUCCESSFULLY!"
